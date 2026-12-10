@@ -1,0 +1,3503 @@
+/**
+ * ============================================================================
+ * S&S PORTFOLIO MANAGER (3DIGIT) — APPS SCRIPT BACKEND
+ * File 1/3: Code.gs (Modular IIFE Architecture & Surgical Diff-Only Writes)
+ * ============================================================================
+ */
+// ============================================================================
+// BLOCK 1: CENTRAL CONFIGURATION & WEB APP ENTRY POINTS
+// ============================================================================
+const APP_CONFIG = Object.freeze({
+  MASTER_SPREADSHEET_ID: '1ankQ_155NccRpJF9uuQn0dkcOHoKDZYeSCVUe19PiZ0',
+  MAIN_SHEET_NAME: 'S&S Projects Database',
+  MAIN_SHEET_GID: 1419181878,
+  MAIN_SHEET_ALIASES: ['S&S Projects Database', 'S&S Topics Database', 'Topics Database', 'Topics', 'Projects Database'],
+  REQUIRE_TOPIC_TYPE_ON_CREATE: true,
+
+  ARCHIVE_FOLDER_ID: '',
+  DEFAULT_ARCHIVE_FOLDER_NAME: 'S&S_Portfolio_Snapshots',
+
+  SYS_SHEETS: {
+    SNAPSHOTS: '_SYS_SNAPSHOTS',
+    USERS: '_SYS_USERS'
+  },
+
+  ROWS: {
+    TOTALS: 1,
+    CAT_L1: 2,
+    CAT_L2: 3,
+    HEADERS: 4,
+    DATA_START: 5
+  },
+  DROPDOWN_SCAN_ROWS: 8,
+  PREVIEW_ROWS: 10,
+  ROW_CHUNK_ROWS: 40,
+  ROW_PROBE_SPAN: 2000,
+
+  MILESTONES: [
+    { id: 'OP',      label: 'OP',      period: 'January',                   order: 1 },
+    { id: 'FC1',     label: 'FC1',     period: 'February • Call For Proj.', order: 2 },
+    { id: 'FC2',     label: 'FC2',     period: 'May',                       order: 3 },
+    { id: 'FC3',     label: 'FC3',     period: 'July',                      order: 4 },
+    { id: 'LANDING', label: 'Landing', period: 'October',                   order: 5 }
+  ],
+
+  DEFAULT_3DIGITS: ['ESA', 'EST', 'ESV', 'ESX', 'ESL', 'ESP'],
+  CACHE_TTL_SECONDS: 21600,
+  LIVE_CACHE_TTL_SECONDS: 21600,
+  META_CACHE_TTL_SECONDS: 21600
+});
+
+const CACHE_KEYS = Object.freeze({
+  INIT_OK: 'SYS_INIT_OK_V6_' + APP_CONFIG.MASTER_SPREADSHEET_ID,
+  SYS_META: 'SYS_META_V6_' + APP_CONFIG.MASTER_SPREADSHEET_ID,
+  LIVE_SCHEMA: 'LIVE_SCHEMA_V6_' + APP_CONFIG.MASTER_SPREADSHEET_ID,
+  PROP_SCHEMA: 'PROP_SCHEMA_V6_' + APP_CONFIG.MASTER_SPREADSHEET_ID,
+  LIVE_TAB: 'LIVE_TAB_V6_' + APP_CONFIG.MASTER_SPREADSHEET_ID,
+  LAST_WRITE_TS: 'LIVE_WRITE_TS_V6_' + APP_CONFIG.MASTER_SPREADSHEET_ID
+});
+
+function doGet() {
+  // Stream HTML immediately without opening SpreadsheetApp here
+  return HtmlService.createTemplateFromFile('Index')
+    .evaluate()
+    .setTitle('S&S Topics Portfolio — 3Digit')
+    .addMetaTag('viewport', 'width=device-width, initial-scale=1')
+    .setXFrameOptionsMode(HtmlService.XFrameOptionsMode.ALLOWALL);
+}
+
+function include(filename) {
+  return HtmlService.createHtmlOutputFromFile(filename).getContent();
+}
+
+
+// ============================================================================
+// BLOCK 2: MULTI-CHUNK CACHE & PERSISTENT PROPERTIES HELPER (UTF-8 SAFE)
+// ============================================================================
+const CacheHelper = (() => {
+  const CHUNK_SIZE = 42000;
+  const MAX_CHUNKS = 22;
+  const PROP_CHUNK_SIZE = 7500;
+  const MAX_PROP_CHUNKS = 14;
+
+  function getRaw(key) {
+    try {
+      return CacheService.getScriptCache().get(key);
+    } catch (_) {
+      return null;
+    }
+  }
+
+  function putRaw(key, val, ttlSeconds) {
+    try {
+      CacheService.getScriptCache().put(key, String(val), ttlSeconds || APP_CONFIG.LIVE_CACHE_TTL_SECONDS);
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  function getSmallJson(key) {
+    try {
+      const raw = CacheService.getScriptCache().get(key);
+      return raw ? JSON.parse(raw) : null;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  function putSmallJson(key, obj, ttlSeconds) {
+    try {
+      CacheService.getScriptCache().put(key, JSON.stringify(obj), ttlSeconds || APP_CONFIG.META_CACHE_TTL_SECONDS);
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  function removeSmall(key) {
+    try {
+      CacheService.getScriptCache().remove(key);
+    } catch (_) {}
+  }
+
+  function getJson(baseKey) {
+    try {
+      const cache = CacheService.getScriptCache();
+      const metaRaw = cache.get(baseKey + '__META');
+      if (!metaRaw) return null;
+      const meta = JSON.parse(metaRaw);
+      const keys = [];
+      for (let i = 0; i < meta.chunks; i++) keys.push(baseKey + '__' + i);
+      const map = cache.getAll(keys);
+      let fullStr = '';
+      for (let i = 0; i < meta.chunks; i++) {
+        if (map[baseKey + '__' + i] == null) return null;
+        fullStr += map[baseKey + '__' + i];
+      }
+      return JSON.parse(fullStr);
+    } catch (_) {
+      return null;
+    }
+  }
+
+  function putJson(baseKey, dataObj, ttlSeconds) {
+    try {
+      const jsonStr = JSON.stringify(dataObj);
+      const totalChunks = Math.ceil(jsonStr.length / CHUNK_SIZE);
+      if (totalChunks > MAX_CHUNKS) return false;
+      const entries = {};
+      for (let i = 0; i < totalChunks; i++) {
+        entries[baseKey + '__' + i] = jsonStr.slice(i * CHUNK_SIZE, (i + 1) * CHUNK_SIZE);
+      }
+      entries[baseKey + '__META'] = JSON.stringify({ chunks: totalChunks, ts: Date.now() });
+      CacheService.getScriptCache().putAll(entries, ttlSeconds || APP_CONFIG.CACHE_TTL_SECONDS);
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  function remove(baseKey) {
+    try {
+      const keys = [baseKey + '__META'];
+      for (let i = 0; i < MAX_CHUNKS; i++) keys.push(baseKey + '__' + i);
+      CacheService.getScriptCache().removeAll(keys);
+    } catch (_) {}
+  }
+
+  function getPersistentJson(baseKey) {
+    try {
+      const props = PropertiesService.getScriptProperties();
+      const all = props.getProperties();
+      const metaRaw = all[baseKey + '__META'];
+      if (!metaRaw) return null;
+      const meta = JSON.parse(metaRaw);
+      let fullStr = '';
+      for (let i = 0; i < meta.chunks; i++) {
+        const part = all[baseKey + '__' + i];
+        if (part == null) return null;
+        fullStr += part;
+      }
+      return JSON.parse(fullStr);
+    } catch (_) {
+      return null;
+    }
+  }
+
+  function putPersistentJson(baseKey, dataObj) {
+    try {
+      const jsonStr = JSON.stringify(dataObj);
+      const totalChunks = Math.ceil(jsonStr.length / PROP_CHUNK_SIZE);
+      if (totalChunks > MAX_PROP_CHUNKS) return false;
+      const props = PropertiesService.getScriptProperties();
+      const entries = {};
+      for (let i = 0; i < totalChunks; i++) {
+        entries[baseKey + '__' + i] = jsonStr.slice(i * PROP_CHUNK_SIZE, (i + 1) * PROP_CHUNK_SIZE);
+      }
+      entries[baseKey + '__META'] = JSON.stringify({ chunks: totalChunks, ts: Date.now() });
+      props.setProperties(entries, false);
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  function removePersistent(baseKey) {
+    try {
+      const props = PropertiesService.getScriptProperties();
+      props.deleteProperty(baseKey + '__META');
+      for (let i = 0; i < MAX_PROP_CHUNKS; i++) {
+        props.deleteProperty(baseKey + '__' + i);
+      }
+    } catch (_) {}
+  }
+
+  return {
+    getRaw,
+    putRaw,
+    getSmallJson,
+    putSmallJson,
+    removeSmall,
+    getJson,
+    putJson,
+    remove,
+    getPersistentJson,
+    putPersistentJson,
+    removePersistent
+  };
+})();
+
+
+// ============================================================================
+// BLOCK 3: AUTOMATIC SYSTEM INITIALIZATION & METADATA CACHE
+// ============================================================================
+const SysModule = (() => {
+  let memoSS_ = null;
+
+  function getMasterSpreadsheet() {
+    if (!memoSS_) {
+      memoSS_ = SpreadsheetApp.openById(APP_CONFIG.MASTER_SPREADSHEET_ID);
+    }
+    return memoSS_;
+  }
+
+  function getMasterUrl() {
+    return 'https://docs.google.com/spreadsheets/d/' + APP_CONFIG.MASTER_SPREADSHEET_ID + '/edit';
+  }
+
+  function ensureInitialized(forceCheck) {
+    const ss = getMasterSpreadsheet();
+    if (!forceCheck && CacheHelper.getRaw(CACHE_KEYS.INIT_OK) === '1') {
+      return ss;
+    }
+    ensureSnapshotsSheet_(ss);
+    ensureUsersSheet_(ss);
+    CacheHelper.putRaw(CACHE_KEYS.INIT_OK, '1', APP_CONFIG.CACHE_TTL_SECONDS);
+    return ss;
+  }
+
+  function ensureSnapshotsSheet_(ss) {
+    let sheet = ss.getSheetByName(APP_CONFIG.SYS_SHEETS.SNAPSHOTS);
+    if (!sheet) {
+      sheet = ss.insertSheet(APP_CONFIG.SYS_SHEETS.SNAPSHOTS);
+      const headers = ['MilestoneId', 'Label', 'Period', 'Order', 'Status', 'FileId', 'FileUrl', 'FrozenAt', 'FrozenBy'];
+      const seedRows = APP_CONFIG.MILESTONES.map(m => [m.id, m.label, m.period, m.order, 'LOCKED', '', '', '', '']);
+      sheet.getRange(1, 1, 1, headers.length).setValues([headers]).setFontWeight('bold');
+      sheet.getRange(2, 1, seedRows.length, headers.length).setValues(seedRows);
+      sheet.hideSheet();
+      return sheet;
+    }
+
+    const lastRow = sheet.getLastRow();
+    if (lastRow >= 2) {
+      const existing = sheet.getRange(2, 1, lastRow - 1, 3).getDisplayValues();
+      for (let i = 0; i < existing.length; i++) {
+        const id = (existing[i][0] || '').trim().toUpperCase();
+        const cfg = APP_CONFIG.MILESTONES.find(m => m.id === id);
+        if (cfg && (existing[i][1] !== cfg.label || existing[i][2] !== cfg.period)) {
+          sheet.getRange(i + 2, 2, 1, 2).setValues([[cfg.label, cfg.period]]);
+        }
+      }
+    }
+    return sheet;
+  }
+
+  function ensureUsersSheet_(ss) {
+    let sheet = ss.getSheetByName(APP_CONFIG.SYS_SHEETS.USERS);
+    if (!sheet) {
+      sheet = ss.insertSheet(APP_CONFIG.SYS_SHEETS.USERS);
+      const headers = ['Email', 'Role', 'Allowed3Digits', 'DisplayName', 'UpdatedAt'];
+      sheet.getRange(1, 1, 1, headers.length).setValues([headers]).setFontWeight('bold');
+
+      const ownerEmail = (Session.getEffectiveUser().getEmail() || '').trim().toLowerCase();
+      const activeEmail = (Session.getActiveUser().getEmail() || '').trim().toLowerCase();
+      const nowIso = new Date().toISOString();
+      const seed = [];
+
+      if (ownerEmail) seed.push([ownerEmail, 'ADMIN', 'ALL', formatNameFromEmail_(ownerEmail), nowIso]);
+      if (activeEmail && activeEmail !== ownerEmail) {
+        seed.push([activeEmail, 'ADMIN', 'ALL', formatNameFromEmail_(activeEmail), nowIso]);
+      }
+      if (seed.length > 0) {
+        sheet.getRange(2, 1, seed.length, headers.length).setValues(seed);
+      }
+      sheet.hideSheet();
+    }
+    return sheet;
+  }
+
+  function getOrCreateArchiveFolder() {
+    if (APP_CONFIG.ARCHIVE_FOLDER_ID && APP_CONFIG.ARCHIVE_FOLDER_ID.trim() !== '') {
+      return DriveApp.getFolderById(APP_CONFIG.ARCHIVE_FOLDER_ID.trim());
+    }
+    const props = PropertiesService.getScriptProperties();
+    const savedId = props.getProperty('SYS_ARCHIVE_FOLDER_ID');
+    if (savedId) {
+      try {
+        const existing = DriveApp.getFolderById(savedId);
+        if (!existing.isTrashed()) return existing;
+      } catch (_) {}
+    }
+    const iter = DriveApp.getFoldersByName(APP_CONFIG.DEFAULT_ARCHIVE_FOLDER_NAME);
+    const folder = iter.hasNext() ? iter.next() : DriveApp.createFolder(APP_CONFIG.DEFAULT_ARCHIVE_FOLDER_NAME);
+    props.setProperty('SYS_ARCHIVE_FOLDER_ID', folder.getId());
+    return folder;
+  }
+
+  function getArchiveFolderUrlSafe() {
+    const props = PropertiesService.getScriptProperties();
+    const id = (APP_CONFIG.ARCHIVE_FOLDER_ID || props.getProperty('SYS_ARCHIVE_FOLDER_ID') || '').trim();
+    return id ? ('https://drive.google.com/drive/folders/' + id) : '';
+  }
+
+  function sheetAliasHit_(sheet) {
+    if (!sheet || !sheet.getName) return false;
+    const name = String(sheet.getName() || '').trim().toLowerCase();
+    const aliases = APP_CONFIG.MAIN_SHEET_ALIASES || [];
+    for (let i = 0; i < aliases.length; i++) {
+      if (String(aliases[i] || '').trim().toLowerCase() === name) return true;
+    }
+    return false;
+  }
+
+  function resolveMainSheet(ss) {
+    if (!ss || !ss.getSheets) return null;
+    const sheets = ss.getSheets();
+    for (let i = 0; i < sheets.length; i++) {
+      if (sheets[i].getSheetId() === APP_CONFIG.MAIN_SHEET_GID) return sheets[i];
+    }
+    for (let i = 0; i < sheets.length; i++) {
+      if (sheetAliasHit_(sheets[i])) return sheets[i];
+    }
+    return null;
+  }
+
+  function isMainSheet(sheet) {
+    if (!sheet) return false;
+    if (sheet.getSheetId() === APP_CONFIG.MAIN_SHEET_GID) return true;
+    return sheetAliasHit_(sheet);
+  }
+
+  function getSystemMeta(forceRefresh, ssOpt) {
+    if (!forceRefresh) {
+      const cached = CacheHelper.getSmallJson(CACHE_KEYS.SYS_META);
+      if (cached && Array.isArray(cached.milestones) && Array.isArray(cached.users)) {
+        return { ...cached, _fromCache: true };
+      }
+    }
+    const ss = ssOpt || ensureInitialized(Boolean(forceRefresh));
+    const mainSheet = resolveMainSheet(ss);
+    const meta = {
+      spreadsheetTitle: ss.getName(),
+      mainSheetName: mainSheet ? mainSheet.getName() : APP_CONFIG.MAIN_SHEET_NAME,
+      milestones: SnapshotModule.readMilestonesFromSheet(ss),
+      users: AuthModule.readUsersFromSheet(ss)
+    };
+    CacheHelper.putSmallJson(CACHE_KEYS.SYS_META, meta, APP_CONFIG.META_CACHE_TTL_SECONDS);
+    return { ...meta, _fromCache: false };
+  }
+
+  function invalidateSystemMeta() {
+    CacheHelper.removeSmall(CACHE_KEYS.SYS_META);
+  }
+
+  function formatNameFromEmail_(email) {
+    if (!email) return 'User';
+    const local = email.split('@')[0] || email;
+    return local
+      .replace(/\.external$/i, '')
+      .split(/[._-]/)
+      .filter(Boolean)
+      .map(p => p.charAt(0).toUpperCase() + p.slice(1).toLowerCase())
+      .join(' ');
+  }
+
+  return {
+    getMasterSpreadsheet,
+    getMasterUrl,
+    ensureInitialized,
+    getOrCreateArchiveFolder,
+    getArchiveFolderUrlSafe,
+    getSystemMeta,
+    invalidateSystemMeta,
+    formatNameFromEmail: formatNameFromEmail_,
+    resolveMainSheet,
+    isMainSheet
+  };
+})();
+
+// ============================================================================
+// BLOCK 4: AUTHENTICATION, 3DIGIT PERMISSIONS & "DEMO SETTINGS" SIMULATION
+// ============================================================================
+const AuthModule = (() => {
+  const DEMO_PROP_PREFIX = 'DEMO_OVERRIDE::';
+
+  function readUsersFromSheet(ssOpt) {
+    let ss = ssOpt || SysModule.ensureInitialized();
+    let sheet = ss.getSheetByName(APP_CONFIG.SYS_SHEETS.USERS);
+    if (!sheet) {
+      ss = SysModule.ensureInitialized(true);
+      sheet = ss.getSheetByName(APP_CONFIG.SYS_SHEETS.USERS);
+    }
+    const lastRow = sheet.getLastRow();
+    if (lastRow < 2) return [];
+
+    const data = sheet.getRange(2, 1, lastRow - 1, 5).getDisplayValues();
+    const result = [];
+    for (let i = 0; i < data.length; i++) {
+      const email = (data[i][0] || '').trim().toLowerCase();
+      if (!email) continue;
+      const role = (data[i][1] || 'VIEWER').trim().toUpperCase();
+      const raw3d = (data[i][2] || '').trim().toUpperCase();
+      const allowed3Digits = raw3d ? raw3d.split(/[,;|]/).map(s => s.trim()).filter(Boolean) : [];
+      result.push({
+        email,
+        role,
+        allowed3Digits,
+        displayName: (data[i][3] || '').trim() || SysModule.formatNameFromEmail(email),
+        updatedAt: data[i][4] || ''
+      });
+    }
+    return result;
+  }
+
+  function listAllUsers(ssOpt, forceRefresh) {
+    if (!ssOpt && !forceRefresh) {
+      return SysModule.getSystemMeta(false).users;
+    }
+    return readUsersFromSheet(ssOpt);
+  }
+
+  function getRealUser_(ssOpt, preloadedUsers) {
+    const activeEmail = (Session.getActiveUser().getEmail() || '').trim().toLowerCase();
+    const effectiveEmail = (Session.getEffectiveUser().getEmail() || '').trim().toLowerCase();
+    const email = activeEmail || effectiveEmail || 'guest@airbus.com';
+
+    const users = preloadedUsers || listAllUsers(ssOpt, false);
+    const match = users.find(u => u.email === email);
+
+    // The deployment owner retains their real ADMIN identity
+    if (effectiveEmail && email === effectiveEmail) {
+      return {
+        email,
+        displayName: (match && match.displayName) || SysModule.formatNameFromEmail(email),
+        role: 'ADMIN',
+        isAdmin: true,
+        allowed3Digits: ['ALL']
+      };
+    }
+
+    if (!match) {
+      return {
+        email,
+        displayName: SysModule.formatNameFromEmail(email),
+        role: 'VIEWER',
+        isAdmin: false,
+        allowed3Digits: []
+      };
+    }
+
+    const role = (match.role || 'VIEWER').toUpperCase();
+    const isAdmin = role === 'ADMIN';
+    return {
+      email: match.email,
+      displayName: match.displayName || SysModule.formatNameFromEmail(match.email),
+      role,
+      isAdmin,
+      allowed3Digits: isAdmin ? ['ALL'] : match.allowed3Digits
+    };
+  }
+
+  function getAuthContext(ssOpt, preloadedUsers) {
+    const realUser = getRealUser_(ssOpt, preloadedUsers);
+    let demoOverride = null;
+    const raw = PropertiesService.getScriptProperties().getProperty(DEMO_PROP_PREFIX + realUser.email);
+    if (raw) {
+      try {
+        const parsed = JSON.parse(raw);
+        if (parsed && parsed.active) demoOverride = parsed;
+      } catch (_) {}
+    }
+
+    if (!demoOverride) {
+      return {
+        realUser,
+        effectiveUser: { ...realUser, isDemoMode: false },
+        demoOverride: { active: false, role: 'ADMIN', allowed3Digits: ['ALL'] }
+      };
+    }
+
+    const simRole = ['ADMIN', 'EDITOR', 'VIEWER'].includes(demoOverride.role) ? demoOverride.role : 'VIEWER';
+    const simIsAdmin = simRole === 'ADMIN';
+    const sim3d = simIsAdmin
+      ? ['ALL']
+      : (simRole === 'VIEWER' ? [] : (Array.isArray(demoOverride.allowed3Digits) ? demoOverride.allowed3Digits : []));
+
+    return {
+      realUser,
+      effectiveUser: {
+        email: realUser.email,
+        displayName: realUser.displayName,
+        role: simRole,
+        isAdmin: simIsAdmin,
+        allowed3Digits: sim3d,
+        isDemoMode: true
+      },
+      demoOverride: {
+        active: true,
+        role: simRole,
+        allowed3Digits: sim3d
+      }
+    };
+  }
+
+  function setDemoOverride(ssOpt, config) {
+    const realUser = getRealUser_(ssOpt);
+    const propKey = DEMO_PROP_PREFIX + realUser.email;
+    const props = PropertiesService.getScriptProperties();
+
+    if (!config || !config.active || config.role === 'RESET') {
+      props.deleteProperty(propKey);
+      return getAuthContext(ssOpt);
+    }
+
+    const role = ['ADMIN', 'EDITOR', 'VIEWER'].includes(String(config.role || '').toUpperCase())
+      ? String(config.role).toUpperCase()
+      : 'EDITOR';
+
+    let list3d = Array.isArray(config.allowed3Digits)
+      ? config.allowed3Digits
+      : String(config.allowed3Digits || '').split(/[,;|]/);
+    list3d = list3d.map(s => String(s).trim().toUpperCase()).filter(Boolean);
+
+    if (role === 'EDITOR' && list3d.length === 0) {
+      throw new Error('Select at least one 3Digit scope to simulate the EDITOR role (or choose VIEWER).');
+    }
+
+    props.setProperty(propKey, JSON.stringify({
+      active: true,
+      role,
+      allowed3Digits: role === 'ADMIN' ? ['ALL'] : (role === 'VIEWER' ? [] : list3d)
+    }));
+
+    return getAuthContext(ssOpt);
+  }
+
+  function canEdit3Digit(user, target3Digit) {
+    if (!user) return false;
+    if (user.isAdmin || user.role === 'ADMIN') return true;
+    if (user.role !== 'EDITOR') return false;
+    const cleanTarget = String(target3Digit || '').trim().toUpperCase();
+    if (!cleanTarget) return false;
+    return user.allowed3Digits.includes('ALL') || user.allowed3Digits.includes(cleanTarget);
+  }
+
+  function requireEffectiveAdmin(user) {
+    if (!user || !user.isAdmin) {
+      throw new Error(
+        user && user.isDemoMode
+          ? 'Action blocked because you are simulating a non-Admin profile. Switch back to ADMIN via "Demo Settings".'
+          : 'Access denied: action restricted to Administrators.'
+      );
+    }
+  }
+
+  function parseUsersGrid_(rows) {
+    const result = [];
+    for (let i = 0; i < (rows || []).length; i++) {
+      const r = rows[i] || [];
+      const email = String(r[0] || '').trim().toLowerCase();
+      if (!email) continue;
+      const role = String(r[1] || 'VIEWER').trim().toUpperCase();
+      const raw3d = String(r[2] || '').trim().toUpperCase();
+      const allowed3Digits = raw3d ? raw3d.split(/[,;|]/).map(s => s.trim()).filter(Boolean) : [];
+      result.push({
+        email,
+        role,
+        allowed3Digits,
+        displayName: String(r[3] || '').trim() || SysModule.formatNameFromEmail(email),
+        updatedAt: r[4] || ''
+      });
+    }
+    return result;
+  }
+
+  function syncUsersToMetaCache_(updatedUsers) {
+    const cachedMeta = CacheHelper.getSmallJson(CACHE_KEYS.SYS_META);
+    if (cachedMeta && Array.isArray(cachedMeta.milestones)) {
+      cachedMeta.users = updatedUsers;
+      CacheHelper.putSmallJson(CACHE_KEYS.SYS_META, cachedMeta, APP_CONFIG.META_CACHE_TTL_SECONDS);
+    } else {
+      SysModule.invalidateSystemMeta();
+    }
+  }
+
+  function normalizeUserRecord_(record) {
+    const email = String((record && record.email) || '').trim().toLowerCase();
+    if (!email || email.indexOf('@') === -1) throw new Error('Invalid email address.');
+
+    const role = ['ADMIN', 'EDITOR', 'VIEWER'].includes(String((record && record.role) || '').toUpperCase())
+      ? String(record.role).toUpperCase()
+      : 'EDITOR';
+
+    let raw3d = Array.isArray(record && record.allowed3Digits)
+      ? record.allowed3Digits.join(',')
+      : String((record && record.allowed3Digits) || '');
+    raw3d = raw3d.toUpperCase().split(/[,;|]/).map(s => s.trim()).filter(Boolean).join(',');
+    if (role === 'ADMIN') raw3d = 'ALL';
+    if (role === 'VIEWER') raw3d = '';
+
+    const displayName = String((record && record.displayName) || '').trim() || SysModule.formatNameFromEmail(email);
+    const nowIso = new Date().toISOString();
+    return { email: email, role: role, raw3d: raw3d, newRow: [email, role, raw3d, displayName, nowIso] };
+  }
+
+  function upsertUser(adminUser, record) {
+    return upsertUsers(adminUser, [record]);
+  }
+
+  function upsertUsers(adminUser, records) {
+    requireEffectiveAdmin(adminUser);
+    const list = Array.isArray(records) ? records : [];
+    if (!list.length) throw new Error('Add at least one person.');
+
+    const prepared = [];
+    const seen = {};
+    for (let i = 0; i < list.length; i++) {
+      const row = normalizeUserRecord_(list[i]);
+      if (seen[row.email]) throw new Error('Duplicate email: ' + row.email);
+      seen[row.email] = true;
+      prepared.push(row);
+    }
+
+    const nowIso = new Date().toISOString();
+    for (let i = 0; i < prepared.length; i++) prepared[i].newRow[4] = nowIso;
+
+    const lock = LockService.getScriptLock();
+    if (!lock.tryLock(15000)) {
+      throw new Error('Another user operation is in progress. Please retry in a few seconds.');
+    }
+
+    try {
+      // Fast path (~350ms): read & write _SYS_USERS via Sheets REST API v4 without opening SpreadsheetApp
+      if (typeof Sheets !== 'undefined' && Sheets.Spreadsheets) {
+        try {
+          const ssId = APP_CONFIG.MASTER_SPREADSHEET_ID;
+          const qUsers = "'" + APP_CONFIG.SYS_SHEETS.USERS.replace(/'/g, "''") + "'";
+          const getRes = Sheets.Spreadsheets.Values.get(ssId, qUsers + '!A2:E1000', {
+            valueRenderOption: 'FORMATTED_VALUE'
+          });
+          const rows = (getRes && getRes.values) ? getRes.values : [];
+
+          const toAppend = [];
+          for (let p = 0; p < prepared.length; p++) {
+            const row = prepared[p];
+            let foundIdx = -1;
+            for (let i = 0; i < rows.length; i++) {
+              if (String((rows[i] && rows[i][0]) || '').trim().toLowerCase() === row.email) {
+                foundIdx = i;
+                break;
+              }
+            }
+            if (foundIdx !== -1) {
+              const sheetRowNum = foundIdx + 2;
+              Sheets.Spreadsheets.Values.update(
+                { values: [row.newRow] },
+                ssId,
+                qUsers + '!A' + sheetRowNum + ':E' + sheetRowNum,
+                { valueInputOption: 'RAW' }
+              );
+              rows[foundIdx] = row.newRow;
+            } else {
+              toAppend.push(row.newRow);
+              rows.push(row.newRow);
+            }
+          }
+          if (toAppend.length) {
+            Sheets.Spreadsheets.Values.append(
+              { values: toAppend },
+              ssId,
+              qUsers + '!A1:E1',
+              { valueInputOption: 'RAW', insertDataOption: 'INSERT_ROWS' }
+            );
+          }
+
+          const updatedUsers = parseUsersGrid_(rows);
+          syncUsersToMetaCache_(updatedUsers);
+          return updatedUsers;
+        } catch (fastErr) {
+          console.warn('[AuthModule.upsertUser fast path fallback]', fastErr);
+        }
+      }
+
+      // Fallback path via SpreadsheetApp
+      const ss = SysModule.ensureInitialized();
+      const sheet = ss.getSheetByName(APP_CONFIG.SYS_SHEETS.USERS);
+      const lastRow = sheet.getLastRow();
+
+      const emailToRow = {};
+      if (lastRow >= 2) {
+        const emails = sheet.getRange(2, 1, lastRow - 1, 1).getDisplayValues();
+        for (let i = 0; i < emails.length; i++) {
+          const existingEmail = (emails[i][0] || '').trim().toLowerCase();
+          if (existingEmail) emailToRow[existingEmail] = i + 2;
+        }
+      }
+      for (let p = 0; p < prepared.length; p++) {
+        const row = prepared[p];
+        const sheetRow = emailToRow[row.email];
+        if (sheetRow) sheet.getRange(sheetRow, 1, 1, 5).setValues([row.newRow]);
+        else sheet.appendRow(row.newRow);
+      }
+      const updated = readUsersFromSheet(ss);
+      syncUsersToMetaCache_(updated);
+      return updated;
+    } finally {
+      lock.releaseLock();
+    }
+  }
+
+  function deleteUser(adminUser, targetEmail) {
+    requireEffectiveAdmin(adminUser);
+    const cleanTarget = String(targetEmail || '').trim().toLowerCase();
+    if (!cleanTarget) throw new Error('Missing email address.');
+    if (cleanTarget === adminUser.email) {
+      throw new Error('You cannot delete your own Administrator account.');
+    }
+
+    const lock = LockService.getScriptLock();
+    if (!lock.tryLock(15000)) {
+      throw new Error('Another user operation is in progress. Please retry in a few seconds.');
+    }
+
+    try {
+      // Fast path (~400ms): delete matching row(s) via Sheets API v4 batchUpdate
+      if (typeof Sheets !== 'undefined' && Sheets.Spreadsheets) {
+        try {
+          const ssId = APP_CONFIG.MASTER_SPREADSHEET_ID;
+          const ssMeta = Sheets.Spreadsheets.get(ssId, {
+            fields: 'sheets(properties(sheetId,title))'
+          });
+          const userSheetObj = ((ssMeta && ssMeta.sheets) || []).find(
+            s => s.properties && s.properties.title === APP_CONFIG.SYS_SHEETS.USERS
+          );
+
+          if (userSheetObj) {
+            const qUsers = "'" + APP_CONFIG.SYS_SHEETS.USERS.replace(/'/g, "''") + "'";
+            const getRes = Sheets.Spreadsheets.Values.get(ssId, qUsers + '!A2:E1000', {
+              valueRenderOption: 'FORMATTED_VALUE'
+            });
+            const rows = (getRes && getRes.values) ? getRes.values : [];
+            const requests = [];
+
+            for (let i = rows.length - 1; i >= 0; i--) {
+              if (String((rows[i] && rows[i][0]) || '').trim().toLowerCase() === cleanTarget) {
+                requests.push({
+                  deleteDimension: {
+                    range: {
+                      sheetId: userSheetObj.properties.sheetId,
+                      dimension: 'ROWS',
+                      startIndex: i + 1,
+                      endIndex: i + 2
+                    }
+                  }
+                });
+                rows.splice(i, 1);
+              }
+            }
+
+            if (requests.length > 0) {
+              Sheets.Spreadsheets.batchUpdate({ requests }, ssId);
+            }
+
+            const updatedUsers = parseUsersGrid_(rows);
+            syncUsersToMetaCache_(updatedUsers);
+            return updatedUsers;
+          }
+        } catch (fastErr) {
+          console.warn('[AuthModule.deleteUser fast path fallback]', fastErr);
+        }
+      }
+
+      // Fallback path via SpreadsheetApp
+      const ss = SysModule.ensureInitialized();
+      const sheet = ss.getSheetByName(APP_CONFIG.SYS_SHEETS.USERS);
+      const lastRow = sheet.getLastRow();
+      if (lastRow < 2) return [];
+
+      const emails = sheet.getRange(2, 1, lastRow - 1, 1).getDisplayValues();
+      for (let i = emails.length - 1; i >= 0; i--) {
+        if ((emails[i][0] || '').trim().toUpperCase() === cleanTarget.toUpperCase()) {
+          sheet.deleteRow(i + 2);
+        }
+      }
+      const updated = readUsersFromSheet(ss);
+      syncUsersToMetaCache_(updated);
+      return updated;
+    } finally {
+      lock.releaseLock();
+    }
+  }
+
+  return {
+    readUsersFromSheet,
+    getAuthContext,
+    setDemoOverride,
+    canEdit3Digit,
+    requireEffectiveAdmin,
+    listAllUsers,
+    upsertUser,
+    upsertUsers,
+    deleteUser
+  };
+})();
+
+// ============================================================================
+// BLOCK 5: DYNAMIC SCHEMA PARSER (PERSISTENT HEADER FINGERPRINT + VALIDATIONS)
+// ============================================================================
+const SchemaModule = (() => {
+
+  const ROLE_MATCHERS = [
+    { role: 'ID', re: /^(topic|project)\s*id(\s*s&s)?$/i },
+    { role: 'TOPIC_TYPE', re: /^((topic|project)\s*type|type)$/i },
+    { role: 'NAME', re: /^((topic|project)\s*(name|title)|topic|project)$/i },
+    { role: 'DESC', re: /^(topic|project)\s*description$/i },
+    { role: 'OWNER_3D', re: /^dpt\s*owner\s*3d$/i },
+    { role: 'DPT_OWNER', re: /^dpt\s*owner$/i },
+    { role: 'FORUM', re: /^forum$/i },
+    { role: 'FUNDING_L1', re: /^funding(\s*(level|lvl)\.?\s*1)?$/i },
+    { role: 'FUNDING_L2', re: /^funding\s*(level|lvl)\.?\s*2$/i },
+    { role: 'PM', re: /^(project|topic)\s*manager$/i },
+    { role: 'FOCAL', re: /^focal\s*point$/i },
+    { role: 'STATUS', re: /^internal\s*status\b/i },
+    { role: 'SCORE_VAL', re: /^score\s*\/?\s*100$/i },
+    { role: 'SCORE_PRIO', re: /^score\s*priority$/i },
+    { role: 'GROUP', re: /^group$/i }
+  ];
+
+  function matchRole_(baseLabel, assignedRoles) {
+    for (let i = 0; i < ROLE_MATCHERS.length; i++) {
+      const rule = ROLE_MATCHERS[i];
+      if (assignedRoles.has(rule.role)) continue;
+      if (rule.re.test(baseLabel)) return rule.role;
+    }
+    return null;
+  }
+
+  function colIndexToLetter(colIdxZeroBased) {
+    let temp;
+    let letter = '';
+    let col = colIdxZeroBased + 1;
+    while (col > 0) {
+      temp = (col - 1) % 26;
+      letter = String.fromCharCode(temp + 65) + letter;
+      col = (col - temp - 1) / 26;
+    }
+    return letter;
+  }
+
+  function cleanText_(val) {
+    return String(val || '').replace(/\r?\n/g, ' ').replace(/\s+/g, ' ').trim();
+  }
+
+  function padCleanRow_(rowArr, lastCol) {
+    const out = new Array(lastCol);
+    for (let c = 0; c < lastCol; c++) {
+      out[c] = cleanText_(rowArr && rowArr[c] != null ? rowArr[c] : '');
+    }
+    return out;
+  }
+
+  function computeHeaderSig(lastCol, rawRowL1, rawRowL2, rawRowHeaders, merges1Based) {
+    const l1 = padCleanRow_(rawRowL1, lastCol);
+    const l2 = padCleanRow_(rawRowL2, lastCol);
+    const h = padCleanRow_(rawRowHeaders, lastCol);
+
+    const mergeTokens = [];
+    for (let m = 0; m < (merges1Based || []).length; m++) {
+      const mg = merges1Based[m];
+      if (mg.rEnd >= APP_CONFIG.ROWS.CAT_L1 && mg.rStart <= APP_CONFIG.ROWS.HEADERS && mg.cEnd >= 1 && mg.cStart <= lastCol) {
+        mergeTokens.push(mg.rStart + ':' + mg.cStart + '-' + mg.rEnd + ':' + mg.cEnd);
+      }
+    }
+    mergeTokens.sort();
+
+    return lastCol + '::' + l1.join('|') + '::' + l2.join('|') + '::' + h.join('|') + '::' + mergeTokens.join(',');
+  }
+
+  function getCachedLiveSchema(expectedHeaderSig) {
+    const memCached = CacheHelper.getJson(CACHE_KEYS.LIVE_SCHEMA);
+    if (memCached && memCached.headerSig === expectedHeaderSig && Array.isArray(memCached.schema)) {
+      return packCachedSchema_(memCached, expectedHeaderSig);
+    }
+    const propCached = CacheHelper.getPersistentJson(CACHE_KEYS.PROP_SCHEMA);
+    if (propCached && propCached.headerSig === expectedHeaderSig && Array.isArray(propCached.schema)) {
+      CacheHelper.putJson(CACHE_KEYS.LIVE_SCHEMA, propCached, APP_CONFIG.CACHE_TTL_SECONDS);
+      return packCachedSchema_(propCached, expectedHeaderSig);
+    }
+    return null;
+  }
+
+  function packCachedSchema_(cached, expectedHeaderSig) {
+    return {
+      schema: cached.schema,
+      categories: cached.categories,
+      headerSig: expectedHeaderSig,
+      missingRoles: cached.missingRoles || [],
+      validationSig: cached.validationSig || ''
+    };
+  }
+
+  function validationSignature_(colOptions, validationTypes) {
+    const parts = [];
+    const n = Math.max((colOptions && colOptions.length) || 0, (validationTypes && validationTypes.length) || 0);
+    for (let c = 0; c < n; c++) {
+      const opts = colOptions && colOptions[c];
+      const kind = (validationTypes && validationTypes[c]) || '';
+      const list = (opts && opts.length) ? opts.join('\u0001') : '';
+      if (!list && !kind) continue;
+      parts.push(c + '=' + kind + ':' + list);
+    }
+    return parts.join('\u0002');
+  }
+
+  function sameOptionList_(left, right) {
+    const a = (left && left.length) ? left : null;
+    const b = (right && right.length) ? right : null;
+    if (!a && !b) return true;
+    if (!a || !b || a.length !== b.length) return false;
+    for (let i = 0; i < a.length; i++) {
+      if (a[i] !== b[i]) return false;
+    }
+    return true;
+  }
+
+  function applyDropdownRules(schemaPack, colOptions, validationTypes, validationSig) {
+    const schema = (schemaPack.schema || []).map(col => {
+      const opts = (colOptions && colOptions[col.idx] && colOptions[col.idx].length) ? colOptions[col.idx] : null;
+      const valType = (validationTypes && validationTypes[col.idx]) || '';
+      const finMeta = col.finYear ? { year: col.finYear, metric: col.finMetric } : null;
+      const fieldType = detectFieldType_(col.label, finMeta, opts, valType);
+      if (col.type === fieldType && sameOptionList_(col.options, opts)) return col;
+      const next = {};
+      for (const key in col) next[key] = col[key];
+      next.type = fieldType;
+      next.options = opts;
+      return next;
+    });
+    const packed = {
+      schema,
+      categories: schemaPack.categories,
+      headerSig: schemaPack.headerSig,
+      missingRoles: schemaPack.missingRoles || [],
+      validationSig: validationSig || ''
+    };
+    CacheHelper.putJson(CACHE_KEYS.LIVE_SCHEMA, packed, APP_CONFIG.CACHE_TTL_SECONDS);
+    CacheHelper.putPersistentJson(CACHE_KEYS.PROP_SCHEMA, packed);
+    return packed;
+  }
+
+  function resolveCategoriesAndHeaders_(lastCol, topVals, merges1Based) {
+    const topRowsCount = APP_CONFIG.ROWS.HEADERS;
+    const catL1 = padCleanRow_(topVals[APP_CONFIG.ROWS.CAT_L1 - 1], lastCol);
+    const catL2 = padCleanRow_(topVals[APP_CONFIG.ROWS.CAT_L2 - 1], lastCol);
+    const rawColNames = padCleanRow_(topVals[APP_CONFIG.ROWS.HEADERS - 1], lastCol);
+
+    for (let m = 0; m < merges1Based.length; m++) {
+      const mg = merges1Based[m];
+      if (mg.rEnd < APP_CONFIG.ROWS.CAT_L1 || mg.rStart > APP_CONFIG.ROWS.HEADERS) continue;
+      const cStart = Math.max(0, mg.cStart - 1);
+      const cEnd = Math.min(mg.cEnd - 1, lastCol - 1);
+      const topRowIdx = mg.rStart - 1;
+      const topVal = (topRowIdx >= 0 && topRowIdx < topRowsCount && topVals[topRowIdx])
+        ? cleanText_(topVals[topRowIdx][cStart])
+        : '';
+      if (!topVal) continue;
+
+      for (let r = mg.rStart; r <= mg.rEnd; r++) {
+        for (let c = cStart; c <= cEnd; c++) {
+          if (r === APP_CONFIG.ROWS.CAT_L1) catL1[c] = topVal;
+          if (r === APP_CONFIG.ROWS.CAT_L2) catL2[c] = topVal;
+        }
+      }
+    }
+
+    const firstRealCatL1 = catL1.find(Boolean) || 'TOPIC BASICS';
+    for (let c = 0; c < lastCol; c++) {
+      if (!catL1[c]) catL1[c] = c > 0 ? catL1[c - 1] : firstRealCatL1;
+      if (!catL2[c] && c > 0 && catL1[c] === catL1[c - 1]) catL2[c] = catL2[c - 1];
+    }
+
+    for (let c = 0; c < lastCol; c++) {
+      if (catL2[c] && catL2[c].toUpperCase() === catL1[c].toUpperCase()) catL2[c] = '';
+    }
+
+    return { catL1, catL2, rawColNames };
+  }
+
+  function assembleSchemaObjects_(lastCol, catL1, catL2, rawColNames, colOptions, validationTypes, isTemplateFormula, formulaRefRow, isReadOnlySnapshot) {
+    const seenKeys = {};
+    const schema = [];
+    const categoriesMap = new Map();
+    const assignedRoles = new Set();
+
+    for (let c = 0; c < lastCol; c++) {
+      const letter = colIndexToLetter(c);
+      const baseLabel = rawColNames[c] || ('Column ' + letter);
+
+      let uniqueKey = baseLabel;
+      if (seenKeys[baseLabel]) {
+        seenKeys[baseLabel] += 1;
+        uniqueKey = baseLabel + ' #' + seenKeys[baseLabel];
+      } else {
+        seenKeys[baseLabel] = 1;
+      }
+
+      const l1 = catL1[c];
+      const l2 = catL2[c] || '';
+      const matchedRole = matchRole_(baseLabel, assignedRoles);
+      if (matchedRole) assignedRoles.add(matchedRole);
+      const isPrimaryKey = matchedRole === 'ID';
+      const is3DigitKey = matchedRole === 'OWNER_3D';
+      const finMeta = detectFinancialMeta_(l1, l2, baseLabel);
+      const optsForCol = colOptions ? colOptions[c] : null;
+      const valTypeForCol = validationTypes ? validationTypes[c] : '';
+      const fieldType = detectFieldType_(baseLabel, finMeta, optsForCol, valTypeForCol);
+
+      schema.push({
+        idx: c,
+        colLetter: letter,
+        key: uniqueKey,
+        label: baseLabel,
+        role: matchedRole || null,
+        catL1: l1,
+        catL2: l2,
+        type: fieldType,
+        options: optsForCol || null,
+        isTemplateFormula: isTemplateFormula ? Boolean(isTemplateFormula[c]) : false,
+        formulaRefRow: formulaRefRow ? (formulaRefRow[c] || 0) : 0,
+        isPrimaryKey,
+        is3DigitKey,
+        isSnapshotReadOnly: Boolean(isReadOnlySnapshot),
+        finYear: finMeta ? finMeta.year : null,
+        finMetric: finMeta ? finMeta.metric : null
+      });
+
+      if (!categoriesMap.has(l1)) {
+        categoriesMap.set(l1, {
+          id: 'cat_' + categoriesMap.size,
+          title: l1,
+          subGroupsMap: new Map()
+        });
+      }
+      const catEntry = categoriesMap.get(l1);
+      const subKey = l2 || '__MAIN__';
+      if (!catEntry.subGroupsMap.has(subKey)) {
+        catEntry.subGroupsMap.set(subKey, { title: l2, colIndices: [] });
+      }
+      catEntry.subGroupsMap.get(subKey).colIndices.push(c);
+    }
+
+    const categories = Array.from(categoriesMap.values()).map(cat => ({
+      id: cat.id,
+      title: cat.title,
+      subGroups: Array.from(cat.subGroupsMap.values())
+    }));
+
+    const requiredRoles = ['ID', 'NAME', 'OWNER_3D'];
+    if (!isReadOnlySnapshot) requiredRoles.push('TOPIC_TYPE');
+    const missingRoles = requiredRoles.filter(role => !assignedRoles.has(role));
+
+    return { schema, categories, missingRoles };
+  }
+
+  function buildSnapshotSchemaFromGrids(lastCol, topVals, merges1Based) {
+    const headerSig = computeHeaderSig(
+      lastCol,
+      topVals[APP_CONFIG.ROWS.CAT_L1 - 1],
+      topVals[APP_CONFIG.ROWS.CAT_L2 - 1],
+      topVals[APP_CONFIG.ROWS.HEADERS - 1],
+      merges1Based
+    );
+    const { catL1, catL2, rawColNames } = resolveCategoriesAndHeaders_(lastCol, topVals, merges1Based);
+    const { schema, categories, missingRoles } = assembleSchemaObjects_(
+      lastCol, catL1, catL2, rawColNames, null, null, null, null, true
+    );
+    return { schema, categories, headerSig, missingRoles: missingRoles || [] };
+  }
+
+  function extractSchema(sheet, isReadOnlySnapshot, opts) {
+    const lastCol = sheet.getLastColumn();
+    if (lastCol === 0) throw new Error('Empty sheet: no columns found.');
+
+    const topRowsCount = APP_CONFIG.ROWS.HEADERS;
+    const topVals = sheet.getRange(1, 1, topRowsCount, lastCol).getDisplayValues();
+    const headerRange = sheet.getRange(APP_CONFIG.ROWS.CAT_L1, 1, 3, lastCol);
+    const mergedRanges = headerRange.getMergedRanges();
+
+    const merges1Based = [];
+    for (let m = 0; m < mergedRanges.length; m++) {
+      const mr = mergedRanges[m];
+      merges1Based.push({
+        rStart: mr.getRow(),
+        rEnd: mr.getLastRow(),
+        cStart: mr.getColumn(),
+        cEnd: mr.getLastColumn()
+      });
+    }
+
+    const headerSig = computeHeaderSig(
+      lastCol,
+      topVals[APP_CONFIG.ROWS.CAT_L1 - 1],
+      topVals[APP_CONFIG.ROWS.CAT_L2 - 1],
+      topVals[APP_CONFIG.ROWS.HEADERS - 1],
+      merges1Based
+    );
+
+    const forceSchema = Boolean(opts && opts.forceSchema);
+    if (!isReadOnlySnapshot && !forceSchema) {
+      const cached = getCachedLiveSchema(headerSig);
+      if (cached) return cached;
+    }
+
+    const lastRow = sheet.getLastRow();
+    const { catL1, catL2, rawColNames } = resolveCategoriesAndHeaders_(lastCol, topVals, merges1Based);
+
+    const isTemplateFormula = new Array(lastCol).fill(false);
+    const formulaRefRow = new Array(lastCol).fill(0);
+
+    if (!isReadOnlySnapshot && lastRow >= APP_CONFIG.ROWS.DATA_START) {
+      let valuesSample = opts && opts.rawValues;
+      let formulasSample = opts && opts.rawFormulas;
+
+      if (!valuesSample || !formulasSample) {
+        const sampleCount = Math.min(lastRow - APP_CONFIG.ROWS.DATA_START + 1, 60);
+        const sampleRange = sheet.getRange(APP_CONFIG.ROWS.DATA_START, 1, sampleCount, lastCol);
+        formulasSample = sampleRange.getFormulas();
+        valuesSample = sampleRange.getDisplayValues();
+      }
+
+      const sampleLen = Math.min(valuesSample.length, 60);
+      for (let c = 0; c < lastCol; c++) {
+        let fCount = 0;
+        let nonEmptyCount = 0;
+        for (let r = 0; r < sampleLen; r++) {
+          const rowV = valuesSample[r] || [];
+          const rowF = formulasSample[r] || [];
+          const vCell = rowV[c];
+          const hasVal = vCell !== '' && vCell !== null && vCell !== undefined;
+          const hasF = rowF[c] && String(rowF[c]).charAt(0) === '=';
+          if (hasVal || hasF) nonEmptyCount++;
+          if (hasF) {
+            fCount++;
+            if (!formulaRefRow[c]) formulaRefRow[c] = APP_CONFIG.ROWS.DATA_START + r;
+          }
+        }
+        if (fCount >= 3 && nonEmptyCount > 0 && (fCount / nonEmptyCount) >= 0.75) {
+          isTemplateFormula[c] = true;
+        }
+      }
+    }
+
+    const colOptions = new Array(lastCol).fill(null);
+    const validationTypes = new Array(lastCol).fill('');
+
+    if (!isReadOnlySnapshot && lastRow >= APP_CONFIG.ROWS.DATA_START) {
+      try {
+        const scanRows = Math.min(
+          APP_CONFIG.DROPDOWN_SCAN_ROWS,
+          lastRow - APP_CONFIG.ROWS.DATA_START + 1
+        );
+        const rulesGrid = sheet.getRange(APP_CONFIG.ROWS.DATA_START, 1, scanRows, lastCol).getDataValidations();
+        const rangeCache = {};
+        const helperSheetMatrixCache = {};
+        const mainSheetName = sheet.getName();
+        const seenRule = new Array(lastCol).fill(false);
+
+        for (let r = 0; r < rulesGrid.length; r++) {
+          const rules = rulesGrid[r] || [];
+          for (let c = 0; c < lastCol; c++) {
+            if (seenRule[c]) continue;
+            const rule = rules[c];
+            if (!rule) continue;
+            seenRule[c] = true;
+            const critType = rule.getCriteriaType();
+            const critVals = rule.getCriteriaValues();
+
+            if (critType === SpreadsheetApp.DataValidationCriteria.VALUE_IN_LIST) {
+              colOptions[c] = (critVals[0] || []).map(v => String(v).trim()).filter(Boolean);
+            } else if (critType === SpreadsheetApp.DataValidationCriteria.VALUE_IN_RANGE) {
+              const srcRange = critVals[0];
+              if (srcRange) {
+                const srcSheet = srcRange.getSheet();
+                const srcSheetName = srcSheet.getName();
+                const cacheKey = srcSheetName + '!' + srcRange.getA1Notation();
+
+                if (!rangeCache[cacheKey]) {
+                  let rawOpts = null;
+                  if (srcSheetName !== mainSheetName) {
+                    if (!(srcSheetName in helperSheetMatrixCache)) {
+                      const hLastR = srcSheet.getLastRow();
+                      const hLastC = srcSheet.getLastColumn();
+                      if (hLastR > 0 && hLastC > 0 && hLastR <= 2500 && hLastC <= 80) {
+                        helperSheetMatrixCache[srcSheetName] = srcSheet.getRange(1, 1, hLastR, hLastC).getDisplayValues();
+                      } else {
+                        helperSheetMatrixCache[srcSheetName] = null;
+                      }
+                    }
+                    const matrix = helperSheetMatrixCache[srcSheetName];
+                    if (matrix) {
+                      rawOpts = [];
+                      const r0 = srcRange.getRow() - 1;
+                      const c0 = srcRange.getColumn() - 1;
+                      const rEnd = Math.min(matrix.length, r0 + srcRange.getNumRows());
+                      const cEnd = Math.min(matrix[0].length, c0 + srcRange.getNumColumns());
+                      for (let rr = r0; rr < rEnd; rr++) {
+                        for (let cc = c0; cc < cEnd; cc++) {
+                          const s = String(matrix[rr][cc] || '').trim();
+                          if (s) rawOpts.push(s);
+                        }
+                      }
+                    }
+                  }
+                  if (rawOpts === null) {
+                    const cappedRows = Math.min(srcRange.getNumRows(), 250);
+                    const cappedCols = Math.min(srcRange.getNumColumns(), 10);
+                    rawOpts = srcSheet
+                      .getRange(srcRange.getRow(), srcRange.getColumn(), cappedRows, cappedCols)
+                      .getDisplayValues()
+                      .flat()
+                      .map(v => String(v).trim())
+                      .filter(Boolean);
+                  }
+                  rangeCache[cacheKey] = Array.from(new Set(rawOpts));
+                }
+                if (rangeCache[cacheKey].length <= 200) {
+                  colOptions[c] = rangeCache[cacheKey];
+                }
+              }
+            } else if (critType === SpreadsheetApp.DataValidationCriteria.CHECKBOX) {
+              validationTypes[c] = 'checkbox';
+            } else if (String(critType).indexOf('DATE') !== -1) {
+              validationTypes[c] = 'date';
+            }
+          }
+        }
+      } catch (_) {}
+    }
+
+    const { schema, categories, missingRoles } = assembleSchemaObjects_(
+      lastCol, catL1, catL2, rawColNames, colOptions, validationTypes, isTemplateFormula, formulaRefRow, isReadOnlySnapshot
+    );
+    const validationSig = validationSignature_(colOptions, validationTypes);
+
+    if (!isReadOnlySnapshot) {
+      const payloadToStore = { headerSig, schema, categories, missingRoles: missingRoles || [], validationSig };
+      CacheHelper.putJson(CACHE_KEYS.LIVE_SCHEMA, payloadToStore, APP_CONFIG.CACHE_TTL_SECONDS);
+      CacheHelper.putPersistentJson(CACHE_KEYS.PROP_SCHEMA, payloadToStore);
+    }
+
+    return { schema, categories, headerSig, missingRoles: missingRoles || [], validationSig };
+  }
+
+  function detectFinancialMeta_(catL1, catL2, label) {
+    const upperL1 = catL1.toUpperCase();
+    if (upperL1.indexOf('BUDGET') === -1 && upperL1.indexOf('REQUESTED') === -1) return null;
+    const combined = (catL2 + ' ' + label).replace(/\b(2)[\s\u00A0\u202F]+(0[23]\d)\b/g, '$1$2');
+    const yearMatch = combined.match(/\b(202[6-9]|203[0-5])\b/);
+    if (!yearMatch) return null;
+
+    let metric = 'OTHER';
+    if (/opex/i.test(label)) metric = 'OPEX';
+    else if (/capex\s*sdp/i.test(label)) metric = 'CAPEX_SDP';
+    else if (/capex\s*im/i.test(label)) metric = 'CAPEX_IM';
+    else if (/saving/i.test(label)) metric = 'SAVINGS';
+    else if (/revenue/i.test(label)) metric = 'REVENUES';
+    else if (/\brc\b/i.test(label)) metric = 'RC';
+    else if (/actual/i.test(label)) metric = 'ACTUALS';
+    else if (/commitment/i.test(label)) metric = 'COMMITMENTS';
+
+    return { year: parseInt(yearMatch[1], 10), metric };
+  }
+
+  function detectFieldType_(label, finMeta, options, valType) {
+    if (valType === 'checkbox') return 'checkbox';
+    if (options && options.length > 0) return 'select';
+    if (finMeta) return 'number';
+    if (valType === 'date' || /\bdate\b/i.test(label)) return 'date';
+    if (/^(link\b|url\b)/i.test(label)) return 'url';
+    if (/description|business value|risk of not doing|comments|dedicated\s*(project|topic)\s*kpi|go to g/i.test(label)) {
+      return 'textarea';
+    }
+    return 'text';
+  }
+
+  return {
+    extractSchema,
+    colIndexToLetter,
+    computeHeaderSig,
+    getCachedLiveSchema,
+    buildSnapshotSchemaFromGrids,
+    validationSignature: validationSignature_,
+    applyDropdownRules
+  };
+})();
+
+
+// ============================================================================
+// BLOCK 6: ADMIN SNAPSHOT ENGINE (WITH DATAVALIDATION NEUTRALIZATION)
+// ============================================================================
+const SnapshotModule = (() => {
+
+  function readMilestonesFromSheet(ssOpt) {
+    let ss = ssOpt || SysModule.ensureInitialized();
+    let sheet = ss.getSheetByName(APP_CONFIG.SYS_SHEETS.SNAPSHOTS);
+    if (!sheet) {
+      ss = SysModule.ensureInitialized(true);
+      sheet = ss.getSheetByName(APP_CONFIG.SYS_SHEETS.SNAPSHOTS);
+    }
+    const lastRow = sheet.getLastRow();
+
+    const tabs = [{
+      id: 'PROJECTS',
+      label: 'Topics',
+      period: 'Active Database',
+      order: 0,
+      isLive: true,
+      status: 'UNLOCKED',
+      fileId: APP_CONFIG.MASTER_SPREADSHEET_ID,
+      fileUrl: SysModule.getMasterUrl(),
+      frozenAt: '',
+      frozenBy: ''
+    }];
+
+    if (lastRow < 2) return tabs;
+
+    const rows = sheet.getRange(2, 1, lastRow - 1, 9).getDisplayValues();
+    const savedById = {};
+    for (let i = 0; i < rows.length; i++) {
+      const r = rows[i];
+      if (!r[0]) continue;
+      const id = r[0].trim().toUpperCase();
+      const cfg = APP_CONFIG.MILESTONES.find(m => m.id === id);
+      savedById[id] = {
+        id,
+        label: (cfg && cfg.label) || r[1] || id,
+        period: (cfg && cfg.period) || r[2] || '',
+        order: (cfg && cfg.order) || parseInt(r[3], 10) || (i + 1),
+        isLive: false,
+        status: (r[4] || 'LOCKED').trim().toUpperCase(),
+        fileId: (r[5] || '').trim(),
+        fileUrl: (r[6] || '').trim(),
+        frozenAt: r[7] || '',
+        frozenBy: r[8] || ''
+      };
+    }
+
+    APP_CONFIG.MILESTONES.forEach(cfg => {
+      tabs.push(savedById[cfg.id] || {
+        id: cfg.id, label: cfg.label, period: cfg.period, order: cfg.order,
+        isLive: false, status: 'LOCKED', fileId: '', fileUrl: '', frozenAt: '', frozenBy: ''
+      });
+    });
+
+    return tabs.sort((a, b) => a.order - b.order);
+  }
+
+  function listMilestones(ssOpt, forceRefresh) {
+    if (!ssOpt && !forceRefresh) {
+      return SysModule.getSystemMeta(false).milestones;
+    }
+    return readMilestonesFromSheet(ssOpt);
+  }
+
+  function executeMilestoneAction(adminUser, milestoneId, action) {
+    AuthModule.requireEffectiveAdmin(adminUser);
+
+    const lock = LockService.getScriptLock();
+    if (!lock.tryLock(30000)) {
+      throw new Error('A system operation is already in progress. Please try again in a few seconds.');
+    }
+
+    try {
+      const cleanId = String(milestoneId || '').trim().toUpperCase();
+      const cleanAction = String(action || '').trim().toUpperCase();
+      const milestoneCfg = APP_CONFIG.MILESTONES.find(m => m.id === cleanId);
+      if (!milestoneCfg) throw new Error('Unknown milestone: ' + cleanId);
+
+      const ss = SysModule.ensureInitialized();
+      const snapSheet = ss.getSheetByName(APP_CONFIG.SYS_SHEETS.SNAPSHOTS);
+      const rowIndex = findOrCreateMilestoneRow_(snapSheet, milestoneCfg);
+      const currentRow = snapSheet.getRange(rowIndex, 1, 1, 9).getDisplayValues()[0];
+      const existingFileId = (currentRow[5] || '').trim();
+
+      let message = '';
+
+      if (cleanAction === 'FREEZE' || cleanAction === 'REFREEZE') {
+        const folder = SysModule.getOrCreateArchiveFolder();
+        const tz = ss.getSpreadsheetTimeZone() || Session.getScriptTimeZone() || 'Europe/Paris';
+        const stamp = Utilities.formatDate(new Date(), tz, 'yyyy-MM-dd HH:mm');
+        const copyTitle = '[SNAPSHOT ' + milestoneCfg.label + '] S&S Portfolio — ' + stamp;
+
+        let copiedFile = null;
+        try {
+          const masterFile = DriveApp.getFileById(APP_CONFIG.MASTER_SPREADSHEET_ID);
+          copiedFile = masterFile.makeCopy(copyTitle, folder);
+
+          const copiedSS = SpreadsheetApp.openById(copiedFile.getId());
+          const copiedMainSheet = SysModule.resolveMainSheet(copiedSS);
+          if (!copiedMainSheet) {
+            throw new Error('Sheet "' + APP_CONFIG.MAIN_SHEET_NAME + '" not found in the spreadsheet.');
+          }
+
+          const dataRange = copiedMainSheet.getDataRange();
+          const frozenValues = dataRange.getValues();
+
+          let snapMaxSeq = parseInt(snapSheet.getRange('K2').getValue(), 10) || 0;
+          const headerRow = frozenValues[APP_CONFIG.ROWS.HEADERS - 1] || [];
+          let idColIdx = 0;
+          for (let c = 0; c < headerRow.length; c++) {
+            const headerLabel = String(headerRow[c] || '').replace(/\r?\n/g, ' ').replace(/\s+/g, ' ').trim();
+            if (/^(topic|project)\s*id(\s*s&s)?$/i.test(headerLabel)) {
+              idColIdx = c;
+              break;
+            }
+          }
+          for (let r = APP_CONFIG.ROWS.DATA_START - 1; r < frozenValues.length; r++) {
+            const m = String((frozenValues[r] || [])[idColIdx] || '').trim().match(/^ES-(\d+)$/i);
+            if (m && parseInt(m[1], 10) > snapMaxSeq) snapMaxSeq = parseInt(m[1], 10);
+          }
+          snapSheet.getRange('K1:K2').setValues([['LastEsSeq'], [snapMaxSeq]]);
+
+          dataRange.clearDataValidations();
+          SpreadsheetApp.flush();
+          dataRange.setValues(frozenValues);
+
+          const sysSnapCopy = copiedSS.getSheetByName(APP_CONFIG.SYS_SHEETS.SNAPSHOTS);
+          if (sysSnapCopy) copiedSS.deleteSheet(sysSnapCopy);
+          const sysUsersCopy = copiedSS.getSheetByName(APP_CONFIG.SYS_SHEETS.USERS);
+          if (sysUsersCopy) copiedSS.deleteSheet(sysUsersCopy);
+
+          SpreadsheetApp.flush();
+        } catch (copyErr) {
+          if (copiedFile) {
+            try { copiedFile.setTrashed(true); } catch (_) {}
+          }
+          throw copyErr;
+        }
+
+        if (existingFileId) {
+          try {
+            const oldFile = DriveApp.getFileById(existingFileId);
+            if (
+              !oldFile.isTrashed() &&
+              oldFile.getName().indexOf('[REPLACED]') === -1 &&
+              oldFile.getName().indexOf('[REMPLACÉ]') === -1
+            ) {
+              oldFile.setName('[REPLACED] ' + oldFile.getName());
+            }
+          } catch (_) {}
+          CacheHelper.remove('SNAP_TAB_V6_' + cleanId + '_' + existingFileId);
+        }
+
+        const nowIso = new Date().toISOString();
+        snapSheet.getRange(rowIndex, 5, 1, 5).setValues([[
+          'UNLOCKED',
+          copiedFile.getId(),
+          copiedFile.getUrl(),
+          nowIso,
+          adminUser.email
+        ]]);
+
+        message = cleanAction === 'REFREEZE'
+          ? 'Snapshot for milestone ' + milestoneCfg.label + ' has been successfully replaced.'
+          : 'Milestone ' + milestoneCfg.label + ' closed, frozen in Drive, and unlocked!';
+
+      } else if (cleanAction === 'LOCK') {
+        snapSheet.getRange(rowIndex, 5).setValue('LOCKED');
+        message = 'Tab ' + milestoneCfg.label + ' re-locked (grayed out).';
+
+      } else if (cleanAction === 'UNLOCK') {
+        if (!existingFileId) {
+          throw new Error('No existing snapshot for ' + milestoneCfg.label + '. Use "Freeze & Publish" first.');
+        }
+        snapSheet.getRange(rowIndex, 5).setValue('UNLOCKED');
+        message = 'Tab ' + milestoneCfg.label + ' unlocked.';
+
+      } else {
+        throw new Error('Unknown action: ' + cleanAction);
+      }
+
+      SpreadsheetApp.flush();
+      SysModule.invalidateSystemMeta();
+      return {
+        milestones: readMilestonesFromSheet(ss),
+        archiveFolderUrl: SysModule.getArchiveFolderUrlSafe(),
+        message
+      };
+    } finally {
+      lock.releaseLock();
+    }
+  }
+
+  function findOrCreateMilestoneRow_(snapSheet, milestoneCfg) {
+    const lastRow = snapSheet.getLastRow();
+    if (lastRow >= 2) {
+      const ids = snapSheet.getRange(2, 1, lastRow - 1, 1).getDisplayValues();
+      for (let i = 0; i < ids.length; i++) {
+        if ((ids[i][0] || '').trim().toUpperCase() === milestoneCfg.id) return i + 2;
+      }
+    }
+    snapSheet.appendRow([milestoneCfg.id, milestoneCfg.label, milestoneCfg.period, milestoneCfg.order, 'LOCKED', '', '', '', '']);
+    return snapSheet.getLastRow();
+  }
+
+  return { readMilestonesFromSheet, listMilestones, executeMilestoneAction };
+})();
+
+// ============================================================================
+// BLOCK 7: SHEETS API v4 ULTRA-FAST READER, CONFLICT CHECKS & SURGICAL WRITES
+// ============================================================================
+const FastSheetReader = (() => {
+
+  function isAvailable() {
+    return typeof Sheets !== 'undefined' && Boolean(Sheets.Spreadsheets);
+  }
+
+  function quoteSheet_(name) {
+    return "'" + String(name).replace(/'/g, "''") + "'";
+  }
+
+  function serialToIsoDate(serial) {
+    const wholeDays = Math.floor(Number(serial) + 1e-7);
+    const utcMs = Date.UTC(1899, 11, 30) + wholeDays * 86400000;
+    return new Date(utcMs).toISOString().slice(0, 10);
+  }
+
+  function serializeApiCell_(val, colDef) {
+    if (val === null || val === undefined || val === '') return '';
+    if (colDef && colDef.type === 'checkbox') {
+      if (typeof val === 'boolean') return val;
+      const up = String(val).trim().toUpperCase();
+      if (up === 'TRUE' || up === 'YES') return true;
+      if (up === 'FALSE' || up === 'NO') return false;
+      return Boolean(val);
+    }
+    if (colDef && colDef.type === 'date') {
+      if (typeof val === 'number' && !isNaN(val) && val > 10000 && val < 100000) {
+        return serialToIsoDate(val);
+      }
+      return String(val);
+    }
+    if (typeof val === 'boolean') return val ? 'Yes' : 'No';
+    if (typeof val === 'number') return isNaN(val) ? '' : Math.round(val * 10000) / 10000;
+    return String(val);
+  }
+
+  function parseMilestonesRows_(rows) {
+    const tabs = [{
+      id: 'PROJECTS',
+      label: 'Topics',
+      period: 'Active Database',
+      order: 0,
+      isLive: true,
+      status: 'UNLOCKED',
+      fileId: APP_CONFIG.MASTER_SPREADSHEET_ID,
+      fileUrl: SysModule.getMasterUrl(),
+      frozenAt: '',
+      frozenBy: ''
+    }];
+
+    const savedById = {};
+    for (let i = 0; i < (rows || []).length; i++) {
+      const r = rows[i] || [];
+      if (!r[0]) continue;
+      const id = String(r[0]).trim().toUpperCase();
+      const cfg = APP_CONFIG.MILESTONES.find(m => m.id === id);
+      savedById[id] = {
+        id,
+        label: (cfg && cfg.label) || r[1] || id,
+        period: (cfg && cfg.period) || r[2] || '',
+        order: (cfg && cfg.order) || parseInt(r[3], 10) || (i + 1),
+        isLive: false,
+        status: String(r[4] || 'LOCKED').trim().toUpperCase(),
+        fileId: String(r[5] || '').trim(),
+        fileUrl: String(r[6] || '').trim(),
+        frozenAt: r[7] || '',
+        frozenBy: r[8] || ''
+      };
+    }
+
+    APP_CONFIG.MILESTONES.forEach(cfg => {
+      tabs.push(savedById[cfg.id] || {
+        id: cfg.id, label: cfg.label, period: cfg.period, order: cfg.order,
+        isLive: false, status: 'LOCKED', fileId: '', fileUrl: '', frozenAt: '', frozenBy: ''
+      });
+    });
+
+    return tabs.sort((a, b) => a.order - b.order);
+  }
+
+  function parseUsersRows_(rows) {
+    const result = [];
+    for (let i = 0; i < (rows || []).length; i++) {
+      const r = rows[i] || [];
+      const email = String(r[0] || '').trim().toLowerCase();
+      if (!email) continue;
+      const role = String(r[1] || 'VIEWER').trim().toUpperCase();
+      const raw3d = String(r[2] || '').trim().toUpperCase();
+      const allowed3Digits = raw3d ? raw3d.split(/[,;|]/).map(s => s.trim()).filter(Boolean) : [];
+      result.push({
+        email,
+        role,
+        allowed3Digits,
+        displayName: String(r[3] || '').trim() || SysModule.formatNameFromEmail(email),
+        updatedAt: r[4] || ''
+      });
+    }
+    return result;
+  }
+
+  function extractMergesAndLastCol_(rawMerges, topFormatted, unformattedGrid, formulaGrid) {
+    let lastCol = 0;
+    if (formulaGrid) {
+      for (let r = 0; r < formulaGrid.length; r++) {
+        if (formulaGrid[r] && formulaGrid[r].length > lastCol) lastCol = formulaGrid[r].length;
+      }
+    }
+    if (unformattedGrid) {
+      for (let r = 0; r < unformattedGrid.length; r++) {
+        if (unformattedGrid[r] && unformattedGrid[r].length > lastCol) lastCol = unformattedGrid[r].length;
+      }
+    }
+    if (topFormatted) {
+      for (let r = 0; r < topFormatted.length; r++) {
+        if (topFormatted[r] && topFormatted[r].length > lastCol) lastCol = topFormatted[r].length;
+      }
+    }
+
+    const merges1Based = [];
+    for (let m = 0; m < (rawMerges || []).length; m++) {
+      const mg = rawMerges[m];
+      const rStart = (mg.startRowIndex || 0) + 1;
+      const rEnd = mg.endRowIndex || rStart;
+      const cStart = (mg.startColumnIndex || 0) + 1;
+      const cEnd = mg.endColumnIndex || cStart;
+      if (cEnd > lastCol) lastCol = cEnd;
+      merges1Based.push({ rStart, rEnd, cStart, cEnd });
+    }
+    return { lastCol, merges1Based };
+  }
+
+  function buildRowsFromApiGrids_(schema, unformattedGrid, formulaGrid, isReadOnlySnapshot, gridStartRow) {
+    const lastCol = schema.length;
+    const pkCol = schema.find(c => c.role === 'ID') || null;
+    const nameCol = schema.find(c => c.role === 'NAME') || null;
+    const owner3dCol = schema.find(c => c.role === 'OWNER_3D') || null;
+
+    const rows = [];
+    const distinct3dSet = new Set(APP_CONFIG.DEFAULT_3DIGITS);
+    const origin = gridStartRow || 1;
+    const startIdx = Math.max(0, APP_CONFIG.ROWS.DATA_START - origin);
+    const maxLen = Math.max(unformattedGrid.length, formulaGrid ? formulaGrid.length : 0);
+
+    for (let rIdx = startIdx; rIdx < maxLen; rIdx++) {
+      const rawRow = unformattedGrid[rIdx] || [];
+      const formRow = (!isReadOnlySnapshot && formulaGrid) ? (formulaGrid[rIdx] || []) : null;
+
+      const idStr = pkCol ? String(rawRow[pkCol.idx] ?? '').trim() : '';
+      const nameStr = nameCol ? String(rawRow[nameCol.idx] ?? '').trim() : '';
+      if (pkCol || nameCol) {
+        if (!idStr && !nameStr) continue;
+      } else {
+        let filled = 0;
+        for (let c = 0; c < rawRow.length; c++) {
+          const cell = rawRow[c];
+          if (cell !== '' && cell !== null && cell !== undefined) filled++;
+        }
+        if (filled < 2) continue;
+      }
+
+      const serialized = new Array(lastCol);
+      const formulaCols = [];
+
+      for (let c = 0; c < lastCol; c++) {
+        serialized[c] = serializeApiCell_(rawRow[c], schema[c]);
+        if (formRow && formRow[c] !== undefined && formRow[c] !== '' && String(formRow[c]).charAt(0) === '=') {
+          formulaCols.push(c);
+        }
+      }
+
+      const owner3d = owner3dCol ? String(serialized[owner3dCol.idx] || '').trim().toUpperCase() : '';
+      if (owner3d && owner3d.length <= 12) distinct3dSet.add(owner3d);
+
+      rows.push({
+        _row: origin + rIdx,
+        _id: idStr || ('ROW-' + (origin + rIdx)),
+        _3d: owner3d,
+        _f: formulaCols,
+        v: serialized
+      });
+    }
+
+    return { rows, distinct3Digits: Array.from(distinct3dSet).sort() };
+  }
+
+  /**
+   * Reads Master Sheet metadata, _SYS_USERS, _SYS_SNAPSHOTS, headers, values, and formulas
+   * in ~1.5s via Google Sheets REST API v4 without invoking SpreadsheetApp.openById().
+   */
+  function readDropdownRules_(ssId, quotedSheet, lastCol) {
+    const start = APP_CONFIG.ROWS.DATA_START;
+    const end = start + APP_CONFIG.DROPDOWN_SCAN_ROWS - 1;
+    const grid = Sheets.Spreadsheets.get(ssId, {
+      ranges: [quotedSheet + '!' + start + ':' + end],
+      includeGridData: true,
+      fields: 'sheets(data(startRow,startColumn,rowData(values(dataValidation))))'
+    });
+    const sheets = (grid && grid.sheets) || [];
+    let block = null;
+    for (let s = 0; s < sheets.length && !block; s++) {
+      const blocks = (sheets[s] && sheets[s].data) || [];
+      for (let b = 0; b < blocks.length; b++) {
+        if (blocks[b] && blocks[b].rowData && blocks[b].rowData.length) {
+          block = blocks[b];
+          break;
+        }
+      }
+    }
+    if (!block) return null;
+
+    const colOptions = new Array(lastCol).fill(null);
+    const validationTypes = new Array(lastCol).fill('');
+    const seen = new Array(lastCol).fill(false);
+    const rowData = (block && block.rowData) || [];
+    const startCol = (block && block.startColumn) || 0;
+    const rangeRefs = [];
+
+    for (let r = 0; r < rowData.length; r++) {
+      const values = (rowData[r] && rowData[r].values) || [];
+      for (let i = 0; i < values.length; i++) {
+        const c = startCol + i;
+        if (c >= lastCol || seen[c]) continue;
+        const condition = values[i] && values[i].dataValidation && values[i].dataValidation.condition;
+        if (!condition || !condition.type) continue;
+        seen[c] = true;
+        const type = String(condition.type);
+        if (type === 'ONE_OF_LIST') {
+          colOptions[c] = (condition.values || [])
+            .map(item => String((item && item.userEnteredValue) || '').trim())
+            .filter(Boolean);
+        } else if (type === 'ONE_OF_RANGE') {
+          const raw = String((condition.values && condition.values[0] && condition.values[0].userEnteredValue) || '').trim();
+          if (raw) rangeRefs.push({ col: c, raw });
+        } else if (type === 'BOOLEAN') {
+          validationTypes[c] = 'checkbox';
+        } else if (type.indexOf('DATE') === 0) {
+          validationTypes[c] = 'date';
+        }
+      }
+    }
+
+    for (let i = 0; i < rangeRefs.length; i++) {
+      const resolved = dropdownRangeValues_(ssId, quotedSheet, rangeRefs[i].raw);
+      if (resolved && resolved.length && resolved.length <= 200) colOptions[rangeRefs[i].col] = resolved;
+    }
+
+    return {
+      colOptions,
+      validationTypes,
+      sig: SchemaModule.validationSignature(colOptions, validationTypes)
+    };
+  }
+
+  function dropdownRangeValues_(ssId, quotedMain, formula) {
+    const capped = capDropdownRange_(formula, quotedMain);
+    if (!capped) return null;
+    const got = Sheets.Spreadsheets.Values.get(ssId, capped, { valueRenderOption: 'FORMATTED_VALUE' });
+    const grid = (got && got.values) || [];
+    const found = [];
+    const seen = {};
+    for (let r = 0; r < grid.length && r < 250; r++) {
+      const line = grid[r] || [];
+      const width = Math.min(line.length, 10);
+      for (let c = 0; c < width; c++) {
+        const text = String(line[c] || '').trim();
+        if (!text || seen[text]) continue;
+        seen[text] = true;
+        found.push(text);
+      }
+    }
+    return found;
+  }
+
+  function capDropdownRange_(formula, quotedMain) {
+    let expr = String(formula || '').trim().replace(/^=/, '').replace(/\$/g, '');
+    if (!expr) return null;
+    let sheetPrefix = quotedMain;
+    let cells = expr;
+    if (expr.charAt(0) === "'") {
+      let name = '';
+      let i = 1;
+      while (i < expr.length) {
+        if (expr.charAt(i) === "'") {
+          if (expr.charAt(i + 1) === "'") {
+            name += "'";
+            i += 2;
+            continue;
+          }
+          i += 1;
+          if (expr.charAt(i) === '!') i += 1;
+          cells = expr.slice(i);
+          sheetPrefix = "'" + name.replace(/'/g, "''") + "'";
+          break;
+        }
+        name += expr.charAt(i);
+        i += 1;
+      }
+    } else if (expr.indexOf('!') !== -1) {
+      const cut = expr.indexOf('!');
+      sheetPrefix = "'" + expr.slice(0, cut).replace(/'/g, "''") + "'";
+      cells = expr.slice(cut + 1);
+    }
+    const parts = cells.split(':');
+    const start = splitA1Cell_(parts[0]);
+    const finish = parts[1] ? splitA1Cell_(parts[1]) : start;
+    if (!start || !finish) return null;
+    const row1 = Math.min(start.row, finish.row);
+    const row2 = Math.min(Math.max(start.row, finish.row), row1 + 249);
+    return sheetPrefix + '!' + start.col + row1 + ':' + finish.col + row2;
+  }
+
+  function splitA1Cell_(text) {
+    const match = String(text || '').match(/^([A-Za-z]+)(\d+)?$/);
+    if (!match) return null;
+    return { col: match[1].toUpperCase(), row: match[2] ? parseInt(match[2], 10) : 1 };
+  }
+
+  function columnLetter_(zeroBased) {
+    let col = zeroBased + 1;
+    let letter = '';
+    while (col > 0) {
+      const temp = (col - 1) % 26;
+      letter = String.fromCharCode(65 + temp) + letter;
+      col = Math.floor((col - temp - 1) / 26);
+    }
+    return letter;
+  }
+
+  function locateIdAndNameColumns_(headerRow) {
+    let idCol = -1;
+    let nameCol = -1;
+    for (let c = 0; c < headerRow.length; c++) {
+      const label = String(headerRow[c] || '').replace(/\s+/g, ' ').trim();
+      if (idCol < 0 && /^(topic|project)\s*id(\s*s&s)?$/i.test(label)) idCol = c;
+      else if (nameCol < 0 && /^((topic|project)\s*(name|title)|topic|project)$/i.test(label)) nameCol = c;
+    }
+    if (idCol < 0) idCol = 0;
+    if (nameCol < 0) nameCol = idCol === 0 ? Math.min(1, Math.max(0, headerRow.length - 1)) : 0;
+    return { idCol, nameCol };
+  }
+
+  function probePopulatedRows_(ssId, quoted, idCol, nameCol) {
+    const span = APP_CONFIG.ROW_PROBE_SPAN;
+    const populated = [];
+    let cursor = APP_CONFIG.ROWS.DATA_START;
+    for (let guard = 0; guard < 25; guard++) {
+      const end = cursor + span - 1;
+      const idLetter = columnLetter_(idCol);
+      const nameLetter = columnLetter_(nameCol);
+      const ranges = [quoted + '!' + idLetter + cursor + ':' + idLetter + end];
+      if (nameCol !== idCol) ranges.push(quoted + '!' + nameLetter + cursor + ':' + nameLetter + end);
+      const batch = Sheets.Spreadsheets.Values.batchGet(ssId, {
+        ranges,
+        valueRenderOption: 'FORMATTED_VALUE'
+      });
+      const blocks = (batch && batch.valueRanges) || [];
+      const idVals = (blocks[0] && blocks[0].values) || [];
+      const nameVals = nameCol !== idCol ? ((blocks[1] && blocks[1].values) || []) : idVals;
+      const len = Math.max(idVals.length, nameVals.length);
+      let lastFilledOffset = -1;
+      for (let i = 0; i < len; i++) {
+        const idText = String((idVals[i] && idVals[i][0]) || '').trim();
+        const nameText = String((nameVals[i] && nameVals[i][0]) || '').trim();
+        if (!idText && !nameText) continue;
+        populated.push(cursor + i);
+        lastFilledOffset = i;
+      }
+      if (len < span || lastFilledOffset < span - 1) break;
+      cursor = end + 1;
+    }
+    return populated;
+  }
+
+  function readSheetWindow_(ssId, quoted, startRow, endRow) {
+    const a1 = quoted + '!' + startRow + ':' + endRow;
+    let unformattedRes = Sheets.Spreadsheets.Values.get(ssId, a1, {
+      valueRenderOption: 'UNFORMATTED_VALUE',
+      dateTimeRenderOption: 'SERIAL_NUMBER'
+    });
+    let formulaRes = Sheets.Spreadsheets.Values.get(ssId, a1, {
+      valueRenderOption: 'FORMULA'
+    });
+    return {
+      unformattedGrid: (unformattedRes && unformattedRes.values) || [],
+      formulaGrid: (formulaRes && formulaRes.values) || []
+    };
+  }
+
+  function fetchRowWindow(sheetName, schema, startRow, endRow) {
+    if (!isAvailable()) return null;
+    const windowRows = readSheetWindow_(APP_CONFIG.MASTER_SPREADSHEET_ID, quoteSheet_(sheetName), startRow, endRow);
+    return buildRowsFromApiGrids_(schema, windowRows.unformattedGrid, windowRows.formulaGrid, false, startRow);
+  }
+
+  function fetchMasterBundle(opts) {
+    if (!isAvailable()) return null;
+    const forceSchema = Boolean(opts && opts.forceSchema);
+
+    try {
+      const readStartTs = Date.now();
+      const ssId = APP_CONFIG.MASTER_SPREADSHEET_ID;
+
+      const ssMeta = Sheets.Spreadsheets.get(ssId, {
+        fields: 'properties(title,timeZone),sheets(properties(sheetId,title),merges)'
+      });
+      const sheetList = (ssMeta && ssMeta.sheets) || [];
+      const aliasHit = {};
+      (APP_CONFIG.MAIN_SHEET_ALIASES || []).forEach(name => {
+        aliasHit[String(name).trim().toLowerCase()] = true;
+      });
+      let mainSheetObj = sheetList.find(s => s.properties && s.properties.sheetId === APP_CONFIG.MAIN_SHEET_GID);
+      if (!mainSheetObj) {
+        mainSheetObj = sheetList.find(s => s.properties && aliasHit[String(s.properties.title || '').trim().toLowerCase()]);
+      }
+      const hasSnap = sheetList.some(s => s.properties && s.properties.title === APP_CONFIG.SYS_SHEETS.SNAPSHOTS);
+      const hasUsers = sheetList.some(s => s.properties && s.properties.title === APP_CONFIG.SYS_SHEETS.USERS);
+
+      // If hidden system sheets do not exist yet on a fresh copy, let SpreadsheetApp initialize them
+      if (!mainSheetObj || !hasSnap || !hasUsers) return null;
+
+      const mainTitle = mainSheetObj.properties.title;
+      const qMain = quoteSheet_(mainTitle);
+      const qSnap = quoteSheet_(APP_CONFIG.SYS_SHEETS.SNAPSHOTS);
+      const qUsers = quoteSheet_(APP_CONFIG.SYS_SHEETS.USERS);
+
+      const metaBatch = Sheets.Spreadsheets.Values.batchGet(ssId, {
+        ranges: [
+          qMain + '!1:' + APP_CONFIG.ROWS.HEADERS,
+          qSnap + '!A2:I25',
+          qUsers + '!A2:E500'
+        ],
+        valueRenderOption: 'FORMATTED_VALUE'
+      });
+
+      const vRanges = (metaBatch && metaBatch.valueRanges) || [];
+      const topFormatted = (vRanges[0] && vRanges[0].values) || [];
+      const snapRows = (vRanges[1] && vRanges[1].values) || [];
+      const userRows = (vRanges[2] && vRanges[2].values) || [];
+
+      const previewLimit = Math.max(0, Number(opts && opts.previewRows) || 0);
+      let unformattedGrid;
+      let formulaGrid;
+      let gridStartRow = 1;
+      let rowsComplete = true;
+      let nextSheetRow = 0;
+      let lastSheetRow = 0;
+
+      if (previewLimit) {
+        const headerRow = topFormatted[APP_CONFIG.ROWS.HEADERS - 1] || [];
+        const probeCols = locateIdAndNameColumns_(headerRow);
+        const populated = probePopulatedRows_(ssId, qMain, probeCols.idCol, probeCols.nameCol);
+        lastSheetRow = populated.length ? populated[populated.length - 1] : 0;
+        const previewEnd = populated.length ? populated[Math.min(populated.length, previewLimit) - 1] : 0;
+        if (previewEnd) {
+          const windowRows = readSheetWindow_(ssId, qMain, APP_CONFIG.ROWS.DATA_START, previewEnd);
+          unformattedGrid = windowRows.unformattedGrid;
+          formulaGrid = windowRows.formulaGrid;
+          gridStartRow = APP_CONFIG.ROWS.DATA_START;
+          const lastWriteTs = Number(CacheHelper.getRaw(CACHE_KEYS.LAST_WRITE_TS) || 0);
+          if (lastWriteTs > readStartTs) {
+            const again = readSheetWindow_(ssId, qMain, APP_CONFIG.ROWS.DATA_START, previewEnd);
+            unformattedGrid = again.unformattedGrid;
+            formulaGrid = again.formulaGrid;
+          }
+        } else {
+          unformattedGrid = [];
+          formulaGrid = [];
+          gridStartRow = APP_CONFIG.ROWS.DATA_START;
+        }
+        rowsComplete = populated.length <= previewLimit;
+        nextSheetRow = previewEnd ? previewEnd + 1 : APP_CONFIG.ROWS.DATA_START;
+      } else {
+        let unformattedRes = Sheets.Spreadsheets.Values.get(ssId, qMain, {
+          valueRenderOption: 'UNFORMATTED_VALUE',
+          dateTimeRenderOption: 'SERIAL_NUMBER'
+        });
+        let formulaRes = Sheets.Spreadsheets.Values.get(ssId, qMain, {
+          valueRenderOption: 'FORMULA'
+        });
+        const lastWriteTs = Number(CacheHelper.getRaw(CACHE_KEYS.LAST_WRITE_TS) || 0);
+        if (lastWriteTs > readStartTs) {
+          unformattedRes = Sheets.Spreadsheets.Values.get(ssId, qMain, {
+            valueRenderOption: 'UNFORMATTED_VALUE',
+            dateTimeRenderOption: 'SERIAL_NUMBER'
+          });
+          formulaRes = Sheets.Spreadsheets.Values.get(ssId, qMain, {
+            valueRenderOption: 'FORMULA'
+          });
+        }
+        unformattedGrid = (unformattedRes && unformattedRes.values) || [];
+        formulaGrid = (formulaRes && formulaRes.values) || [];
+      }
+      const { lastCol, merges1Based } = extractMergesAndLastCol_(
+        mainSheetObj.merges, topFormatted, unformattedGrid, formulaGrid
+      );
+      if (lastCol === 0) return null;
+
+      const headerSig = SchemaModule.computeHeaderSig(
+        lastCol,
+        topFormatted[APP_CONFIG.ROWS.CAT_L1 - 1],
+        topFormatted[APP_CONFIG.ROWS.CAT_L2 - 1],
+        topFormatted[APP_CONFIG.ROWS.HEADERS - 1],
+        merges1Based
+      );
+
+      let dropdowns = null;
+      try {
+        dropdowns = readDropdownRules_(ssId, qMain, lastCol);
+      } catch (dropdownErr) {
+        console.warn('[FastSheetReader dropdown rules]', dropdownErr);
+      }
+
+      let schemaPack = !forceSchema ? SchemaModule.getCachedLiveSchema(headerSig) : null;
+      if (!schemaPack) {
+        // Only open SpreadsheetApp if columns changed or user requested a forced schema refresh
+        const ss = SysModule.ensureInitialized(forceSchema);
+        const liveSheet = SysModule.resolveMainSheet(ss);
+        const dataValues = gridStartRow === 1
+          ? unformattedGrid.slice(APP_CONFIG.ROWS.DATA_START - 1)
+          : unformattedGrid;
+        const dataFormulas = gridStartRow === 1
+          ? formulaGrid.slice(APP_CONFIG.ROWS.DATA_START - 1)
+          : formulaGrid;
+        // A short first page is not a reliable formula sample. When the schema
+        // has to be rebuilt, let the sheet reader look at up to 60 data rows.
+        const formulaSampleReady = rowsComplete || dataValues.length >= 60;
+        schemaPack = SchemaModule.extractSchema(liveSheet, false, {
+          forceSchema: true,
+          rawValues: formulaSampleReady ? dataValues : undefined,
+          rawFormulas: formulaSampleReady ? dataFormulas : undefined
+        });
+      }
+      if (dropdowns && schemaPack.validationSig !== dropdowns.sig) {
+        schemaPack = SchemaModule.applyDropdownRules(
+          schemaPack,
+          dropdowns.colOptions,
+          dropdowns.validationTypes,
+          dropdowns.sig
+        );
+      }
+
+      const { rows, distinct3Digits } = buildRowsFromApiGrids_(
+        schemaPack.schema, unformattedGrid, formulaGrid, false, gridStartRow
+      );
+
+      const meta = {
+        spreadsheetTitle: (ssMeta.properties && ssMeta.properties.title) || APP_CONFIG.MAIN_SHEET_NAME,
+        mainSheetName: mainTitle,
+        milestones: parseMilestonesRows_(snapRows),
+        users: parseUsersRows_(userRows)
+      };
+
+      const nowTs = Date.now();
+      const dataset = {
+        headerSig: schemaPack.headerSig,
+        schema: schemaPack.schema,
+        categories: schemaPack.categories,
+        missingRoles: schemaPack.missingRoles || [],
+        rows,
+        distinct3Digits,
+        rowsComplete,
+        nextSheetRow,
+        lastSheetRow
+      };
+
+      CacheHelper.putRaw(CACHE_KEYS.INIT_OK, '1', APP_CONFIG.CACHE_TTL_SECONDS);
+      CacheHelper.putSmallJson(CACHE_KEYS.SYS_META, meta, APP_CONFIG.META_CACHE_TTL_SECONDS);
+      CacheHelper.putJson(CACHE_KEYS.LIVE_TAB, { ...dataset, _cachedAt: nowTs }, APP_CONFIG.LIVE_CACHE_TTL_SECONDS);
+
+      return {
+        meta: { ...meta, _fromCache: false },
+        liveTab: {
+          tabId: 'PROJECTS',
+          isReadOnlyTab: false,
+          snapshotInfo: null,
+          _fromCache: false,
+          _cachedAt: nowTs,
+          ...dataset
+        }
+      };
+    } catch (err) {
+      console.warn('[FastSheetReader.fetchMasterBundle fallback]', err);
+      return null;
+    }
+  }
+
+  function fetchSnapshotDataset(fileId) {
+    if (!isAvailable() || !fileId) return null;
+    try {
+      const ssMeta = Sheets.Spreadsheets.get(fileId, {
+        fields: 'sheets(properties(sheetId,title),merges)'
+      });
+      const sheetList = (ssMeta && ssMeta.sheets) || [];
+      if (!sheetList.length) return null;
+      const aliasHit = {};
+      (APP_CONFIG.MAIN_SHEET_ALIASES || []).forEach(name => {
+        aliasHit[String(name).trim().toLowerCase()] = true;
+      });
+      let snapSheetObj = sheetList.find(s => s.properties && s.properties.sheetId === APP_CONFIG.MAIN_SHEET_GID);
+      if (!snapSheetObj) {
+        snapSheetObj = sheetList.find(s => s.properties && aliasHit[String(s.properties.title || '').trim().toLowerCase()]);
+      }
+      if (!snapSheetObj) snapSheetObj = sheetList[0];
+      const qTarget = quoteSheet_(snapSheetObj.properties.title);
+
+      const headerRes = Sheets.Spreadsheets.Values.get(fileId, qTarget + '!1:' + APP_CONFIG.ROWS.HEADERS, {
+        valueRenderOption: 'FORMATTED_VALUE'
+      });
+      const unformattedRes = Sheets.Spreadsheets.Values.get(fileId, qTarget, {
+        valueRenderOption: 'UNFORMATTED_VALUE',
+        dateTimeRenderOption: 'SERIAL_NUMBER'
+      });
+
+      const topFormatted = (headerRes && headerRes.values) || [];
+      const unformattedGrid = (unformattedRes && unformattedRes.values) || [];
+      const { lastCol, merges1Based } = extractMergesAndLastCol_(
+        snapSheetObj.merges, topFormatted, unformattedGrid, null
+      );
+      if (lastCol === 0) return null;
+
+      const schemaPack = SchemaModule.buildSnapshotSchemaFromGrids(lastCol, topFormatted, merges1Based);
+      const { rows, distinct3Digits } = buildRowsFromApiGrids_(
+        schemaPack.schema, unformattedGrid, null, true
+      );
+
+      return {
+        headerSig: schemaPack.headerSig,
+        schema: schemaPack.schema,
+        categories: schemaPack.categories,
+        missingRoles: schemaPack.missingRoles || [],
+        rows,
+        distinct3Digits
+      };
+    } catch (err) {
+      console.warn('[FastSheetReader.fetchSnapshotDataset fallback]', err);
+      return null;
+    }
+  }
+
+  return { isAvailable, serialToIsoDate, fetchMasterBundle, fetchSnapshotDataset, fetchRowWindow };
+})();
+
+
+const ProjectModule = (() => {
+
+  function makeDateFormatter_(tz) {
+    try {
+      const fmt = new Intl.DateTimeFormat('en-US', {
+        timeZone: tz || 'Europe/Paris',
+        year: 'numeric',
+        month: '2-digit',
+        day: '2-digit'
+      });
+      return (d) => {
+        const parts = fmt.formatToParts(d);
+        let y = '', m = '', day = '';
+        for (let i = 0; i < parts.length; i++) {
+          const t = parts[i].type;
+          if (t === 'year') y = parts[i].value;
+          else if (t === 'month') m = parts[i].value;
+          else if (t === 'day') day = parts[i].value;
+        }
+        return y + '-' + m + '-' + day;
+      };
+    } catch (_) {
+      return (d) => Utilities.formatDate(d, tz || 'Europe/Paris', 'yyyy-MM-dd');
+    }
+  }
+
+  function getTabPayload(tabId, effectiveUser, opts) {
+    const rawTabId = String(tabId || 'PROJECTS').trim().toUpperCase();
+    const cleanTabId = (rawTabId === 'PROJETS' || rawTabId === 'TOPICS') ? 'PROJECTS' : rawTabId;
+    const forceRefresh = Boolean(opts && opts.forceRefresh);
+    const forceSchema = Boolean(opts && opts.forceSchema);
+
+    if (cleanTabId === 'PROJECTS') {
+      if (!forceRefresh) {
+        const cachedLive = CacheHelper.getJson(CACHE_KEYS.LIVE_TAB);
+        if (cachedLive && Array.isArray(cachedLive.rows) && Array.isArray(cachedLive.schema) && cachedLive.headerSig) {
+          return {
+            tabId: 'PROJECTS',
+            isReadOnlyTab: false,
+            snapshotInfo: null,
+            _fromCache: true,
+            _cachedAt: cachedLive._cachedAt || 0,
+            headerSig: cachedLive.headerSig,
+            schema: cachedLive.schema,
+            categories: cachedLive.categories,
+            rows: cachedLive.rows,
+            distinct3Digits: cachedLive.distinct3Digits,
+            missingRoles: cachedLive.missingRoles || []
+          };
+        }
+      }
+
+      const fastBundle = FastSheetReader.fetchMasterBundle({ forceSchema });
+      if (fastBundle && fastBundle.liveTab) {
+        return fastBundle.liveTab;
+      }
+
+      const readStartTs = Date.now();
+      const ssMaster = (opts && opts.ss) || SysModule.ensureInitialized(forceSchema);
+      const liveSheet = SysModule.resolveMainSheet(ssMaster);
+      if (!liveSheet) throw new Error('Sheet "' + APP_CONFIG.MAIN_SHEET_NAME + '" not found.');
+
+      let dataset = readSheetDataset_(liveSheet, false, ssMaster.getSpreadsheetTimeZone(), { forceSchema });
+      const lastWriteTs = Number(CacheHelper.getRaw(CACHE_KEYS.LAST_WRITE_TS) || 0);
+      if (lastWriteTs > readStartTs) {
+        dataset = readSheetDataset_(liveSheet, false, ssMaster.getSpreadsheetTimeZone(), { forceSchema: false });
+      }
+
+      const nowTs = Date.now();
+      CacheHelper.putJson(CACHE_KEYS.LIVE_TAB, { ...dataset, _cachedAt: nowTs }, APP_CONFIG.LIVE_CACHE_TTL_SECONDS);
+
+      return {
+        tabId: 'PROJECTS',
+        isReadOnlyTab: false,
+        snapshotInfo: null,
+        _fromCache: false,
+        _cachedAt: nowTs,
+        ...dataset
+      };
+    }
+
+    const milestones = (opts && opts.milestones) || SnapshotModule.listMilestones(opts && opts.ss, forceRefresh);
+    const targetMilestone = milestones.find(m => m.id === cleanTabId);
+    if (!targetMilestone) throw new Error('Tab not found: ' + cleanTabId);
+
+    if (targetMilestone.status !== 'UNLOCKED') {
+      throw new Error('Milestone ' + targetMilestone.label + ' is locked.');
+    }
+    if (!targetMilestone.fileId) {
+      throw new Error('No snapshot file associated with ' + targetMilestone.label + '.');
+    }
+
+    const cacheKey = 'SNAP_TAB_V6_' + cleanTabId + '_' + targetMilestone.fileId;
+    const snapMeta = {
+      label: targetMilestone.label,
+      period: targetMilestone.period,
+      frozenAt: targetMilestone.frozenAt,
+      frozenBy: targetMilestone.frozenBy,
+      fileUrl: effectiveUser.isAdmin ? targetMilestone.fileUrl : ''
+    };
+
+    if (!forceRefresh) {
+      const cachedData = CacheHelper.getJson(cacheKey);
+      if (cachedData) {
+        return { tabId: cleanTabId, isReadOnlyTab: true, snapshotInfo: snapMeta, ...cachedData };
+      }
+    }
+
+    let dataset = FastSheetReader.fetchSnapshotDataset(targetMilestone.fileId);
+    if (!dataset) {
+      let snapSS;
+      try {
+        snapSS = SpreadsheetApp.openById(targetMilestone.fileId);
+      } catch (_) {
+        throw new Error('Snapshot file not found in Drive (ID: ' + targetMilestone.fileId + ').');
+      }
+      const snapSheet = SysModule.resolveMainSheet(snapSS) || snapSS.getSheets()[0];
+      dataset = readSheetDataset_(snapSheet, true, snapSS.getSpreadsheetTimeZone(), {});
+    }
+
+    CacheHelper.putJson(cacheKey, dataset, APP_CONFIG.CACHE_TTL_SECONDS);
+    return { tabId: cleanTabId, isReadOnlyTab: true, snapshotInfo: snapMeta, ...dataset };
+  }
+
+  function readSheetDataset_(sheet, isReadOnlySnapshot, tzOpt, opts) {
+    const tz = tzOpt || Session.getScriptTimeZone() || 'Europe/Paris';
+    const formatDateFast = makeDateFormatter_(tz);
+    const lastCol = sheet.getLastColumn();
+    const maxSheetRow = sheet.getLastRow();
+
+    let actualLastRow = maxSheetRow;
+    if (maxSheetRow > APP_CONFIG.ROWS.DATA_START + 50) {
+      const checkCols = Math.min(5, lastCol);
+      const idNameProbe = sheet
+        .getRange(APP_CONFIG.ROWS.DATA_START, 1, maxSheetRow - APP_CONFIG.ROWS.DATA_START + 1, checkCols)
+        .getDisplayValues();
+      actualLastRow = APP_CONFIG.ROWS.DATA_START - 1;
+      for (let r = idNameProbe.length - 1; r >= 0; r--) {
+        const probeRow = idNameProbe[r];
+        let hasText = false;
+        for (let k = 0; k < checkCols; k++) {
+          if (probeRow[k] && probeRow[k].trim()) { hasText = true; break; }
+        }
+        if (hasText) {
+          actualLastRow = APP_CONFIG.ROWS.DATA_START + r;
+          break;
+        }
+      }
+    }
+
+    let rawValues = null;
+    let rawFormulas = null;
+    if (actualLastRow >= APP_CONFIG.ROWS.DATA_START) {
+      const numRows = actualLastRow - APP_CONFIG.ROWS.DATA_START + 1;
+      const dataRange = sheet.getRange(APP_CONFIG.ROWS.DATA_START, 1, numRows, lastCol);
+      rawValues = dataRange.getValues();
+      rawFormulas = isReadOnlySnapshot ? null : dataRange.getFormulas();
+    }
+
+    const { schema, categories, headerSig, missingRoles } = SchemaModule.extractSchema(sheet, isReadOnlySnapshot, {
+      forceSchema: Boolean(opts && opts.forceSchema),
+      rawValues,
+      rawFormulas
+    });
+
+    const pkCol = schema.find(c => c.role === 'ID') || null;
+    const nameCol = schema.find(c => c.role === 'NAME') || null;
+    const owner3dCol = schema.find(c => c.role === 'OWNER_3D') || null;
+
+    const rows = [];
+    const distinct3dSet = new Set(APP_CONFIG.DEFAULT_3DIGITS);
+
+    if (rawValues) {
+      for (let r = 0; r < rawValues.length; r++) {
+        const rawRow = rawValues[r];
+        const idStr = pkCol ? String(rawRow[pkCol.idx] ?? '').trim() : '';
+        const nameStr = nameCol ? String(rawRow[nameCol.idx] ?? '').trim() : '';
+        if (pkCol || nameCol) {
+          if (!idStr && !nameStr) continue;
+        } else {
+          let filled = 0;
+          for (let c = 0; c < rawRow.length; c++) {
+            const cell = rawRow[c];
+            if (cell !== '' && cell !== null && cell !== undefined) filled++;
+          }
+          if (filled < 2) continue;
+        }
+
+        const serialized = new Array(lastCol);
+        const formulaCols = [];
+
+        for (let c = 0; c < lastCol; c++) {
+          serialized[c] = serializeCellValue_(rawRow[c], schema[c], formatDateFast);
+          if (rawFormulas && rawFormulas[r][c] && rawFormulas[r][c].charAt(0) === '=') {
+            formulaCols.push(c);
+          }
+        }
+
+        const owner3d = owner3dCol ? String(serialized[owner3dCol.idx] || '').trim().toUpperCase() : '';
+        if (owner3d && owner3d.length <= 12) distinct3dSet.add(owner3d);
+
+        rows.push({
+          _row: APP_CONFIG.ROWS.DATA_START + r,
+          _id: idStr || ('ROW-' + (APP_CONFIG.ROWS.DATA_START + r)),
+          _3d: owner3d,
+          _f: formulaCols,
+          v: serialized
+        });
+      }
+    }
+
+    return {
+      headerSig,
+      schema,
+      categories,
+      rows,
+      distinct3Digits: Array.from(distinct3dSet).sort(),
+      missingRoles: missingRoles || []
+    };
+  }
+
+  function serializeCellValue_(val, colDef, formatDateFn) {
+    if (val === null || val === undefined || val === '') return '';
+    if (val instanceof Date) {
+      return isNaN(val.getTime()) ? '' : formatDateFn(val);
+    }
+    if (typeof val === 'number') {
+      return isNaN(val) ? '' : Math.round(val * 10000) / 10000;
+    }
+    if (typeof val === 'boolean') {
+      return colDef && colDef.type === 'checkbox' ? val : (val ? 'Yes' : 'No');
+    }
+    return String(val);
+  }
+
+  function parseInputForSheet_(rawInput, colDef) {
+    if (rawInput === null || rawInput === undefined || rawInput === '') return '';
+    if (colDef.type === 'checkbox') {
+      return Boolean(rawInput === true || rawInput === 'true' || rawInput === 'Yes');
+    }
+    if (colDef.type === 'number') {
+      if (typeof rawInput === 'number') return isNaN(rawInput) ? '' : rawInput;
+      const cleaned = String(rawInput).replace(/[\s\u00A0\u202F€kK]/g, '').replace(',', '.');
+      if (cleaned === '') return '';
+      const num = Number(cleaned);
+      return isNaN(num) ? String(rawInput).trim() : num;
+    }
+    if (colDef.type === 'date') {
+      const str = String(rawInput).trim();
+      if (/^\d{4}-\d{2}-\d{2}$/.test(str)) {
+        const parts = str.split('-').map(Number);
+        return new Date(parts[0], parts[1] - 1, parts[2], 12, 0, 0);
+      }
+      return str;
+    }
+    return String(rawInput);
+  }
+
+  // Sheets treats a value starting with = as a formula when setValues runs.
+  // A leading apostrophe forces plain text and is not stored in the cell.
+  function asSheetLiteral_(value) {
+    if (typeof value !== 'string' || value.length === 0) return value;
+    const first = value.charAt(0);
+    if (first === '=' || first === '+' || first === '-' || first === '@') return "'" + value;
+    return value;
+  }
+
+  function syncSavedRowToCache_(freshRow, mode, expectedHeaderSig) {
+    const nowTs = Date.now();
+    CacheHelper.putRaw(CACHE_KEYS.LAST_WRITE_TS, String(nowTs), APP_CONFIG.LIVE_CACHE_TTL_SECONDS);
+
+    const cached = CacheHelper.getJson(CACHE_KEYS.LIVE_TAB);
+    if (!cached || !Array.isArray(cached.rows) || cached.headerSig !== expectedHeaderSig) {
+      CacheHelper.remove(CACHE_KEYS.LIVE_TAB);
+      return;
+    }
+
+    if (mode === 'CREATE') {
+      cached.rows.push(freshRow);
+    } else {
+      const idx = cached.rows.findIndex(r => r._id === freshRow._id || r._row === freshRow._row);
+      if (idx !== -1) cached.rows[idx] = freshRow;
+      else cached.rows.push(freshRow);
+    }
+    if (freshRow._3d && Array.isArray(cached.distinct3Digits) && !cached.distinct3Digits.includes(freshRow._3d)) {
+      cached.distinct3Digits.push(freshRow._3d);
+      cached.distinct3Digits.sort();
+    }
+    cached._cachedAt = nowTs;
+    if (!CacheHelper.putJson(CACHE_KEYS.LIVE_TAB, cached, APP_CONFIG.LIVE_CACHE_TTL_SECONDS)) {
+      CacheHelper.remove(CACHE_KEYS.LIVE_TAB);
+    }
+  }
+
+  function saveProject(effectiveUser, payload) {
+    if (!payload || typeof payload !== 'object') throw new Error('Invalid payload data.');
+    const mode = String(payload.mode || 'UPDATE').toUpperCase();
+    const valuesByKey = payload.valuesByKey || {};
+    const baseValuesByKey = (payload.baseValuesByKey && typeof payload.baseValuesByKey === 'object')
+      ? payload.baseValuesByKey
+      : null;
+
+    const lock = LockService.getScriptLock();
+    if (!lock.tryLock(25000)) {
+      throw new Error('Concurrent save in progress. Please try again in a few seconds.');
+    }
+
+    try {
+      const ss = SysModule.ensureInitialized();
+      const tz = ss.getSpreadsheetTimeZone() || 'Europe/Paris';
+      const formatDateFast = makeDateFormatter_(tz);
+      const sheet = SysModule.resolveMainSheet(ss);
+      if (!sheet) throw new Error('Sheet "' + APP_CONFIG.MAIN_SHEET_NAME + '" not found.');
+
+      const { schema, headerSig } = SchemaModule.extractSchema(sheet, false);
+
+      if (payload.expectedHeaderSig && payload.expectedHeaderSig !== headerSig) {
+        CacheHelper.remove(CACHE_KEYS.LIVE_TAB);
+        CacheHelper.remove(CACHE_KEYS.LIVE_SCHEMA);
+        CacheHelper.removePersistent(CACHE_KEYS.PROP_SCHEMA);
+        throw new Error(
+          'Master Sheet columns were modified since you opened the app. ' +
+          'Your changes were not saved to prevent column misalignment — please click Refresh and try again.'
+        );
+      }
+
+      const lastCol = schema.length;
+      const pkCol = schema.find(c => c.role === 'ID');
+      const nameCol = schema.find(c => c.role === 'NAME');
+      const typeCol = schema.find(c => c.role === 'TOPIC_TYPE');
+      const owner3dCol = schema.find(c => c.role === 'OWNER_3D');
+      const dptOwnerCol = schema.find(c => c.role === 'DPT_OWNER');
+      if (!pkCol || !nameCol) {
+        throw new Error('Master Sheet structure error: required column "Topic ID S&S" or "Topic Name" is missing on row 4.');
+      }
+
+      // ----------------------------------------------------------------------
+      // CASE 1: CREATE A NEW PROJECT
+      // ----------------------------------------------------------------------
+      if (mode === 'CREATE') {
+        const submittedName = nameCol ? String(valuesByKey[nameCol.key] || '').trim() : '';
+        if (!submittedName) throw new Error('Field "' + (nameCol ? nameCol.label : 'Topic Name') + '" is required.');
+
+        if (typeCol && APP_CONFIG.REQUIRE_TOPIC_TYPE_ON_CREATE && !String(valuesByKey[typeCol.key] || '').trim()) {
+          throw new Error('Field "' + typeCol.label + '" is required.');
+        }
+
+        const submittedDptOwner = dptOwnerCol ? String(valuesByKey[dptOwnerCol.key] || '').trim().toUpperCase() : '';
+
+        let submitted3d = owner3dCol ? String(valuesByKey[owner3dCol.key] || '').trim().toUpperCase() : '';
+        if (!submitted3d && /^ES[A-Z]/.test(submittedDptOwner)) {
+          submitted3d = submittedDptOwner.slice(0, 3);
+        }
+        if (!submitted3d && effectiveUser.role === 'EDITOR' && effectiveUser.allowed3Digits.length === 1 && effectiveUser.allowed3Digits[0] !== 'ALL') {
+          submitted3d = effectiveUser.allowed3Digits[0];
+        }
+
+        if (owner3dCol && !submitted3d) {
+          throw new Error('Department "' + owner3dCol.label + '" (3Digit) is required.');
+        }
+
+        if (!AuthModule.canEdit3Digit(effectiveUser, submitted3d)) {
+          throw new Error(
+            'Insufficient permissions: you can only create a topic within your allowed scope (' +
+            (effectiveUser.allowed3Digits.join(', ') || 'None') + ').'
+          );
+        }
+
+        const { nextId, targetRow, lastPopulatedRow } = computeNextProjectSlot_(sheet, pkCol.idx, nameCol.idx);
+        if (targetRow > sheet.getMaxRows()) sheet.insertRowAfter(sheet.getMaxRows());
+
+        const destRange = sheet.getRange(targetRow, 1, 1, lastCol);
+        destRange.clearDataValidations();
+
+        if (lastPopulatedRow >= APP_CONFIG.ROWS.DATA_START && lastPopulatedRow !== targetRow) {
+          const refRange = sheet.getRange(lastPopulatedRow, 1, 1, lastCol);
+          refRange.copyTo(destRange, SpreadsheetApp.CopyPasteType.PASTE_FORMAT, false);
+        }
+
+        for (let c = 0; c < lastCol; c++) {
+          const col = schema[c];
+          if (col.isTemplateFormula && col.formulaRefRow >= APP_CONFIG.ROWS.DATA_START) {
+            sheet.getRange(col.formulaRefRow, c + 1, 1, 1)
+              .copyTo(sheet.getRange(targetRow, c + 1, 1, 1), SpreadsheetApp.CopyPasteType.PASTE_FORMULA, false);
+          }
+        }
+
+        const rowFormulas = sheet.getRange(targetRow, 1, 1, lastCol).getFormulas()[0];
+        const changes = [{ colIdx: pkCol.idx, value: nextId }];
+
+        for (let c = 0; c < lastCol; c++) {
+          const col = schema[c];
+          if (col.isPrimaryKey || (rowFormulas[c] && rowFormulas[c].charAt(0) === '=')) continue;
+          if (Object.prototype.hasOwnProperty.call(valuesByKey, col.key)) {
+            const parsed = parseInputForSheet_(valuesByKey[col.key], col);
+            if (parsed !== '') changes.push({ colIdx: c, value: parsed });
+          }
+        }
+
+        writeChangedCellsSpans_(sheet, targetRow, changes);
+        SpreadsheetApp.flush();
+
+        if (owner3dCol) {
+          const cell3d = sheet.getRange(targetRow, owner3dCol.idx + 1);
+          const evaluated3d = String(cell3d.getDisplayValue() || '').trim().toUpperCase();
+
+          if (!evaluated3d || evaluated3d.charAt(0) === '#') {
+            cell3d.setValue(asSheetLiteral_(submitted3d));
+            SpreadsheetApp.flush();
+          } else if (!AuthModule.canEdit3Digit(effectiveUser, evaluated3d)) {
+            sheet.deleteRow(targetRow);
+            throw new Error(
+              'The Dpt Owner field evaluates to 3Digit "' + evaluated3d +
+              '", which is outside your authorized scope (' + (effectiveUser.allowed3Digits.join(', ') || 'None') + ').'
+            );
+          }
+        }
+
+        if (lastPopulatedRow >= APP_CONFIG.ROWS.DATA_START && lastPopulatedRow !== targetRow) {
+          sheet.getRange(lastPopulatedRow, 1, 1, lastCol)
+            .copyTo(destRange, SpreadsheetApp.CopyPasteType.PASTE_DATA_VALIDATION, false);
+        }
+
+        const freshRow = readSingleProjectRow_(sheet, targetRow, schema, pkCol, owner3dCol, formatDateFast);
+        syncSavedRowToCache_(freshRow, 'CREATE', headerSig);
+        return { mode: 'CREATE', projectRow: freshRow, headerSig, message: 'Topic ' + nextId + ' created successfully.' };
+      }
+
+      // ----------------------------------------------------------------------
+      // CASE 2: SURGICAL UPDATE OF AN EXISTING PROJECT (DIFF-ONLY + CONFLICT GUARD)
+      // ----------------------------------------------------------------------
+      const targetId = String(payload.projectId || '').trim();
+      const targetRow = locateProjectRowById_(sheet, pkCol.idx, targetId, payload.rowHint);
+      if (!targetRow) throw new Error('Topic "' + targetId + '" not found.');
+
+      const targetRange = sheet.getRange(targetRow, 1, 1, lastCol);
+      const existingValues = targetRange.getValues()[0];
+      const existingFormulas = targetRange.getFormulas()[0];
+
+      const current3d = owner3dCol ? String(existingValues[owner3dCol.idx] || '').trim().toUpperCase() : '';
+      const rawSub3d = (owner3dCol && Object.prototype.hasOwnProperty.call(valuesByKey, owner3dCol.key))
+        ? String(valuesByKey[owner3dCol.key] || '').trim().toUpperCase()
+        : '';
+      const effectiveTarget3d = rawSub3d || current3d;
+
+      if (owner3dCol && !effectiveTarget3d) {
+        throw new Error('Please specify the "' + owner3dCol.label + '" (3Digit) department.');
+      }
+
+      if (!AuthModule.canEdit3Digit(effectiveUser, current3d || effectiveTarget3d)) {
+        throw new Error(
+          'Update denied: this topic belongs to scope "' + (current3d || effectiveTarget3d) +
+          '", outside your current scope (' + (effectiveUser.allowed3Digits.join(', ') || 'Read-only') + ').'
+        );
+      }
+      if (rawSub3d && current3d && rawSub3d !== current3d && !AuthModule.canEdit3Digit(effectiveUser, rawSub3d)) {
+        throw new Error('Transfer denied to department "' + rawSub3d + '" (outside your scope).');
+      }
+
+      if (nameCol && Object.prototype.hasOwnProperty.call(valuesByKey, nameCol.key)) {
+        const hasNameFormula = existingFormulas[nameCol.idx] && existingFormulas[nameCol.idx].charAt(0) === '=';
+        if (!hasNameFormula && !String(valuesByKey[nameCol.key] || '').trim()) {
+          throw new Error('Field "' + nameCol.label + '" cannot be empty.');
+        }
+      }
+
+      const conflicts = [];
+      const changes = [];
+
+      for (let c = 0; c < lastCol; c++) {
+        const col = schema[c];
+        if (col.isPrimaryKey) continue;
+        if (existingFormulas[c] && existingFormulas[c].charAt(0) === '=') continue;
+        if (!Object.prototype.hasOwnProperty.call(valuesByKey, col.key)) continue;
+
+        const sheetCurrentSerialized = serializeCellValue_(existingValues[c], col, formatDateFast);
+        const newParsed = parseInputForSheet_(valuesByKey[col.key], col);
+        const newSerialized = serializeCellValue_(newParsed, col, formatDateFast);
+
+        if (String(sheetCurrentSerialized) === String(newSerialized)) continue;
+
+        if (baseValuesByKey && Object.prototype.hasOwnProperty.call(baseValuesByKey, col.key)) {
+          const expectedBase = baseValuesByKey[col.key] == null ? '' : String(baseValuesByKey[col.key]);
+          const sheetStr = String(sheetCurrentSerialized);
+          const isDateSerialEquiv = (existingValues[c] instanceof Date) &&
+            /^\d+(\.\d+)?$/.test(expectedBase) &&
+            FastSheetReader.serialToIsoDate(Number(expectedBase)) === sheetStr;
+
+          if (sheetStr !== expectedBase && !isDateSerialEquiv) {
+            const shownVal = sheetStr === '' ? 'empty' : sheetStr.slice(0, 40);
+            conflicts.push('"' + col.label + '" (current Sheet value: ' + shownVal + ')');
+            continue;
+          }
+        }
+
+        changes.push({ colIdx: c, value: newParsed });
+      }
+
+      if (conflicts.length > 0) {
+        CacheHelper.remove(CACHE_KEYS.LIVE_TAB);
+        throw new Error(
+          'Conflict detected — another user modified ' + conflicts.join(', ') +
+          ' while you were editing. Nothing was overwritten; please close, click Refresh, and re-apply your change.'
+        );
+      }
+
+      if (changes.length > 0) {
+        writeChangedCellsSpans_(sheet, targetRow, changes);
+        SpreadsheetApp.flush();
+      }
+
+      const freshRow = readSingleProjectRow_(sheet, targetRow, schema, pkCol, owner3dCol, formatDateFast);
+      if (changes.length > 0) syncSavedRowToCache_(freshRow, 'UPDATE', headerSig);
+
+      const msg = changes.length > 0
+        ? 'Topic ' + freshRow._id + ' updated (' + changes.length + ' field' + (changes.length > 1 ? 's' : '') + ' modified).'
+        : 'No changes detected on ' + freshRow._id + '.';
+
+      return { mode: 'UPDATE', projectRow: freshRow, headerSig, message: msg };
+    } finally {
+      lock.releaseLock();
+    }
+  }
+
+  function writeChangedCellsSpans_(sheet, rowIdx, changes) {
+    if (!changes || changes.length === 0) return;
+    changes.sort((a, b) => a.colIdx - b.colIdx);
+
+    let spanStart = changes[0].colIdx;
+    let buffer = [asSheetLiteral_(changes[0].value)];
+
+    for (let i = 1; i < changes.length; i++) {
+      const item = changes[i];
+      if (item.colIdx === spanStart + buffer.length) {
+        buffer.push(asSheetLiteral_(item.value));
+      } else {
+        sheet.getRange(rowIdx, spanStart + 1, 1, buffer.length).setValues([buffer]);
+        spanStart = item.colIdx;
+        buffer = [asSheetLiteral_(item.value)];
+      }
+    }
+    sheet.getRange(rowIdx, spanStart + 1, 1, buffer.length).setValues([buffer]);
+  }
+
+  function computeNextProjectSlot_(sheet, pkColIdx, nameColIdx) {
+    const lastRow = sheet.getLastRow();
+    let maxEsNumber = 0;
+    let lastPopulatedRow = APP_CONFIG.ROWS.DATA_START - 1;
+    const existingIds = new Set();
+
+    if (lastRow >= APP_CONFIG.ROWS.DATA_START) {
+      const numRows = lastRow - APP_CONFIG.ROWS.DATA_START + 1;
+      const width = Math.max(pkColIdx, nameColIdx) + 1;
+      const vals = sheet.getRange(APP_CONFIG.ROWS.DATA_START, 1, numRows, width).getDisplayValues();
+
+      for (let r = 0; r < numRows; r++) {
+        const idVal = (vals[r][pkColIdx] || '').trim();
+        const nameVal = (vals[r][nameColIdx] || '').trim();
+        if (idVal || nameVal) lastPopulatedRow = APP_CONFIG.ROWS.DATA_START + r;
+        if (idVal) existingIds.add(idVal.toUpperCase());
+
+        const m = idVal.match(/^ES-(\d+)$/i);
+        if (m) {
+          const n = parseInt(m[1], 10);
+          if (n > maxEsNumber) maxEsNumber = n;
+        }
+      }
+    }
+
+    const snapSheet = sheet.getParent().getSheetByName(APP_CONFIG.SYS_SHEETS.SNAPSHOTS);
+    const savedSeq = snapSheet ? (parseInt(snapSheet.getRange('K2').getValue(), 10) || 0) : 0;
+
+    let nextNum = Math.max(maxEsNumber, savedSeq) + 1;
+    let nextId = 'ES-' + String(nextNum).padStart(4, '0');
+    while (existingIds.has(nextId)) {
+      nextNum++;
+      nextId = 'ES-' + String(nextNum).padStart(4, '0');
+    }
+
+    if (snapSheet) {
+      snapSheet.getRange('K1:K2').setValues([['LastEsSeq'], [nextNum]]);
+    }
+
+    return {
+      nextId,
+      targetRow: Math.max(APP_CONFIG.ROWS.DATA_START, lastPopulatedRow + 1),
+      lastPopulatedRow
+    };
+  }
+
+  function locateProjectRowById_(sheet, pkColIdx, projectId, rowHint) {
+    const lastRow = sheet.getLastRow();
+    if (lastRow < APP_CONFIG.ROWS.DATA_START) return null;
+
+    const targetUpper = String(projectId || '').trim().toUpperCase();
+    const parsedHint = parseInt(rowHint, 10);
+
+    if (parsedHint >= APP_CONFIG.ROWS.DATA_START && parsedHint <= lastRow) {
+      if (!targetUpper || targetUpper.indexOf('ROW-') === 0) return parsedHint;
+      const hintId = (sheet.getRange(parsedHint, pkColIdx + 1).getDisplayValue() || '').trim().toUpperCase();
+      if (hintId === targetUpper) return parsedHint;
+    }
+
+    if (targetUpper && targetUpper.indexOf('ROW-') !== 0) {
+      const numRows = lastRow - APP_CONFIG.ROWS.DATA_START + 1;
+      const ids = sheet.getRange(APP_CONFIG.ROWS.DATA_START, pkColIdx + 1, numRows, 1).getDisplayValues();
+      for (let r = 0; r < numRows; r++) {
+        if ((ids[r][0] || '').trim().toUpperCase() === targetUpper) {
+          return APP_CONFIG.ROWS.DATA_START + r;
+        }
+      }
+    }
+    return null;
+  }
+
+  function readSingleProjectRow_(sheet, rowIdx, schema, pkCol, owner3dCol, formatDateFn) {
+    const rowRange = sheet.getRange(rowIdx, 1, 1, schema.length);
+    const rawRow = rowRange.getValues()[0];
+    const rawFormulas = rowRange.getFormulas()[0];
+    const formulaCols = [];
+    const serialized = rawRow.map((val, c) => {
+      if (rawFormulas[c] && rawFormulas[c].charAt(0) === '=') formulaCols.push(c);
+      return serializeCellValue_(val, schema[c], formatDateFn);
+    });
+
+    const idStr = String(serialized[pkCol.idx] || '').trim() || ('ROW-' + rowIdx);
+    const owner3d = owner3dCol ? String(serialized[owner3dCol.idx] || '').trim().toUpperCase() : '';
+    return { _row: rowIdx, _id: idStr, _3d: owner3d, _f: formulaCols, v: serialized };
+  }
+
+  return { getTabPayload, saveProject };
+})();
+
+
+// ============================================================================
+// BLOCK 8: API CONTROLLER & CACHE WARMER (google.script.run + Triggers)
+// ============================================================================
+function apiBootstrap() {
+  try {
+    const cachedMeta = CacheHelper.getSmallJson(CACHE_KEYS.SYS_META);
+    const cachedLive = CacheHelper.getJson(CACHE_KEYS.LIVE_TAB);
+
+    // 1. Warm path (~150ms): serve immediately from CacheService
+    if (
+      cachedMeta && Array.isArray(cachedMeta.milestones) && Array.isArray(cachedMeta.users) &&
+      cachedLive && Array.isArray(cachedLive.rows) && Array.isArray(cachedLive.schema) && cachedLive.headerSig
+    ) {
+      const auth = AuthModule.getAuthContext(null, cachedMeta.users);
+      return {
+        ok: true,
+        data: {
+          user: auth.effectiveUser,
+          realUser: auth.realUser,
+          demoOverride: auth.demoOverride,
+          milestones: cachedMeta.milestones,
+          initialTab: {
+            tabId: 'PROJECTS',
+            isReadOnlyTab: false,
+            snapshotInfo: null,
+            _fromCache: true,
+            _cachedAt: cachedLive._cachedAt || 0,
+            headerSig: cachedLive.headerSig,
+            schema: cachedLive.schema,
+            categories: cachedLive.categories,
+            rows: cachedLive.rows,
+            distinct3Digits: cachedLive.distinct3Digits,
+            missingRoles: cachedLive.missingRoles || [],
+            rowsComplete: cachedLive.rowsComplete !== false,
+            nextSheetRow: cachedLive.nextSheetRow || 0,
+            lastSheetRow: cachedLive.lastSheetRow || 0
+          },
+          isLiveSynced: false,
+          appInfo: {
+            spreadsheetTitle: cachedMeta.spreadsheetTitle,
+            mainSheetName: cachedMeta.mainSheetName || APP_CONFIG.MAIN_SHEET_NAME,
+            masterUrl: auth.realUser.isAdmin ? SysModule.getMasterUrl() : '',
+            archiveFolderUrl: auth.realUser.isAdmin ? SysModule.getArchiveFolderUrlSafe() : ''
+          }
+        }
+      };
+    }
+
+    // 2. Cold path: first 10 topics, then the client pages the rest
+    const fastBundle = FastSheetReader.fetchMasterBundle({
+      forceSchema: false,
+      previewRows: APP_CONFIG.PREVIEW_ROWS
+    });
+    if (fastBundle) {
+      const auth = AuthModule.getAuthContext(null, fastBundle.meta.users);
+      const previewDone = fastBundle.liveTab.rowsComplete !== false;
+      return {
+        ok: true,
+        data: {
+          user: auth.effectiveUser,
+          realUser: auth.realUser,
+          demoOverride: auth.demoOverride,
+          milestones: fastBundle.meta.milestones,
+          initialTab: fastBundle.liveTab,
+          isLiveSynced: previewDone,
+          appInfo: {
+            spreadsheetTitle: fastBundle.meta.spreadsheetTitle,
+            mainSheetName: fastBundle.meta.mainSheetName || APP_CONFIG.MAIN_SHEET_NAME,
+            masterUrl: auth.realUser.isAdmin ? SysModule.getMasterUrl() : '',
+            archiveFolderUrl: auth.realUser.isAdmin ? SysModule.getArchiveFolderUrlSafe() : ''
+          }
+        }
+      };
+    }
+
+    // 3. Fallback path (first initialization of hidden system sheets via SpreadsheetApp)
+    const ss = SysModule.ensureInitialized(true);
+    const meta = SysModule.getSystemMeta(true, ss);
+    const auth = AuthModule.getAuthContext(ss, meta.users);
+    const initialTab = ProjectModule.getTabPayload('PROJECTS', auth.effectiveUser, {
+      ss,
+      milestones: meta.milestones,
+      forceRefresh: true
+    });
+
+    return {
+      ok: true,
+      data: {
+        user: auth.effectiveUser,
+        realUser: auth.realUser,
+        demoOverride: auth.demoOverride,
+        milestones: meta.milestones,
+        initialTab,
+        isLiveSynced: true,
+        appInfo: {
+          spreadsheetTitle: meta.spreadsheetTitle,
+          mainSheetName: meta.mainSheetName || APP_CONFIG.MAIN_SHEET_NAME,
+          masterUrl: auth.realUser.isAdmin ? SysModule.getMasterUrl() : '',
+          archiveFolderUrl: auth.realUser.isAdmin ? SysModule.getArchiveFolderUrlSafe() : ''
+        }
+      }
+    };
+  } catch (err) {
+    console.error('[apiBootstrap]', err);
+    return { ok: false, error: err.message || String(err) };
+  }
+}
+
+function apiLoadMoreRows(opts) {
+  try {
+    const startRow = Math.max(APP_CONFIG.ROWS.DATA_START, Number(opts && opts.startRow) || APP_CONFIG.ROWS.DATA_START);
+    const lastSheetRow = Number(opts && opts.lastSheetRow) || 0;
+    const expectedSig = String((opts && opts.headerSig) || '');
+    const cached = CacheHelper.getJson(CACHE_KEYS.LIVE_TAB);
+    if (!cached || !Array.isArray(cached.schema) || !cached.headerSig) {
+      throw new Error('The first rows are not ready yet. Reload the page.');
+    }
+    if (expectedSig && expectedSig !== cached.headerSig) {
+      throw new Error('Master Sheet columns were modified since you opened the app. Click Refresh.');
+    }
+    if (!lastSheetRow || startRow > lastSheetRow) {
+      cached.rowsComplete = true;
+      cached.nextSheetRow = startRow;
+      CacheHelper.putJson(CACHE_KEYS.LIVE_TAB, cached, APP_CONFIG.LIVE_CACHE_TTL_SECONDS);
+      return {
+        ok: true,
+        data: {
+          rows: [],
+          distinct3Digits: cached.distinct3Digits || [],
+          nextSheetRow: startRow,
+          rowsComplete: true,
+          headerSig: cached.headerSig
+        }
+      };
+    }
+
+    const meta = CacheHelper.getSmallJson(CACHE_KEYS.SYS_META);
+    const sheetName = (meta && meta.mainSheetName) || APP_CONFIG.MAIN_SHEET_NAME;
+    const endRow = Math.min(lastSheetRow, startRow + APP_CONFIG.ROW_CHUNK_ROWS - 1);
+    const windowRows = FastSheetReader.fetchRowWindow(sheetName, cached.schema, startRow, endRow);
+    if (!windowRows) throw new Error('Sheets API is not available.');
+
+    const byRow = {};
+    (cached.rows || []).forEach(row => { byRow[row._row] = row; });
+    (windowRows.rows || []).forEach(row => { byRow[row._row] = row; });
+    const merged = Object.keys(byRow).map(key => byRow[key]);
+    merged.sort((a, b) => a._row - b._row);
+    const distinct = {};
+    (cached.distinct3Digits || []).concat(windowRows.distinct3Digits || []).forEach(code => {
+      if (code) distinct[code] = true;
+    });
+    merged.forEach(row => { if (row._3d) distinct[row._3d] = true; });
+    const distinct3Digits = Object.keys(distinct).sort();
+    const rowsComplete = endRow >= lastSheetRow;
+    const nextSheetRow = endRow + 1;
+    cached.rows = merged;
+    cached.distinct3Digits = distinct3Digits;
+    cached.rowsComplete = rowsComplete;
+    cached.nextSheetRow = nextSheetRow;
+    cached.lastSheetRow = lastSheetRow;
+    cached._cachedAt = Date.now();
+    CacheHelper.putJson(CACHE_KEYS.LIVE_TAB, cached, APP_CONFIG.LIVE_CACHE_TTL_SECONDS);
+
+    return {
+      ok: true,
+      data: {
+        rows: windowRows.rows || [],
+        distinct3Digits,
+        nextSheetRow,
+        rowsComplete,
+        headerSig: cached.headerSig
+      }
+    };
+  } catch (err) {
+    console.error('[apiLoadMoreRows]', err);
+    return { ok: false, error: err.message || String(err) };
+  }
+}
+
+function apiSyncLiveState(opts) {
+  try {
+    const forceSchema = Boolean(opts && opts.forceSchema);
+    const fastBundle = FastSheetReader.fetchMasterBundle({ forceSchema });
+
+    if (fastBundle) {
+      const auth = AuthModule.getAuthContext(null, fastBundle.meta.users);
+      return {
+        ok: true,
+        data: {
+          user: auth.effectiveUser,
+          realUser: auth.realUser,
+          demoOverride: auth.demoOverride,
+          milestones: fastBundle.meta.milestones,
+          liveTab: fastBundle.liveTab,
+          isLiveSynced: true,
+          appInfo: {
+            spreadsheetTitle: fastBundle.meta.spreadsheetTitle,
+            mainSheetName: fastBundle.meta.mainSheetName || APP_CONFIG.MAIN_SHEET_NAME,
+            masterUrl: auth.realUser.isAdmin ? SysModule.getMasterUrl() : '',
+            archiveFolderUrl: auth.realUser.isAdmin ? SysModule.getArchiveFolderUrlSafe() : ''
+          }
+        }
+      };
+    }
+
+    const ss = SysModule.ensureInitialized(forceSchema);
+    const meta = SysModule.getSystemMeta(true, ss);
+    const auth = AuthModule.getAuthContext(ss, meta.users);
+    const liveTab = ProjectModule.getTabPayload('PROJECTS', auth.effectiveUser, {
+      ss,
+      milestones: meta.milestones,
+      forceRefresh: true,
+      forceSchema
+    });
+
+    return {
+      ok: true,
+      data: {
+        user: auth.effectiveUser,
+        realUser: auth.realUser,
+        demoOverride: auth.demoOverride,
+        milestones: meta.milestones,
+        liveTab,
+        isLiveSynced: true,
+        appInfo: {
+          spreadsheetTitle: meta.spreadsheetTitle,
+          mainSheetName: meta.mainSheetName || APP_CONFIG.MAIN_SHEET_NAME,
+          masterUrl: auth.realUser.isAdmin ? SysModule.getMasterUrl() : '',
+          archiveFolderUrl: auth.realUser.isAdmin ? SysModule.getArchiveFolderUrlSafe() : ''
+        }
+      }
+    };
+  } catch (err) {
+    console.error('[apiSyncLiveState]', err);
+    return { ok: false, error: err.message || String(err) };
+  }
+}
+
+/**
+ * Time-driven trigger target (run every 15 minutes via Apps Script Triggers ⏰)
+ * so users consistently hit a warm CacheService even first thing in the morning.
+ */
+function warmPortfolioCache() {
+  try {
+    if (FastSheetReader.fetchMasterBundle({ forceSchema: false })) return;
+    const ss = SysModule.ensureInitialized(false);
+    const meta = SysModule.getSystemMeta(true, ss);
+    const adminStub = { email: 'system@airbus.com', role: 'ADMIN', isAdmin: true, allowed3Digits: ['ALL'] };
+    ProjectModule.getTabPayload('PROJECTS', adminStub, {
+      ss,
+      milestones: meta.milestones,
+      forceRefresh: true,
+      forceSchema: false
+    });
+  } catch (err) {
+    console.error('[warmPortfolioCache]', err);
+  }
+}
+
+function apiSetDemoScope(config) {
+  try {
+    const auth = AuthModule.setDemoOverride(null, config);
+    return {
+      ok: true,
+      data: {
+        user: auth.effectiveUser,
+        realUser: auth.realUser,
+        demoOverride: auth.demoOverride
+      }
+    };
+  } catch (err) {
+    console.error('[apiSetDemoScope]', err);
+    return { ok: false, error: err.message || String(err) };
+  }
+}
+
+function apiGetTabData(arg) {
+  try {
+    const isObj = arg && typeof arg === 'object';
+    const tabId = isObj ? arg.tabId : arg;
+    const forceRefresh = Boolean(isObj && arg.forceRefresh);
+    const forceSchema = Boolean(isObj && arg.forceSchema);
+
+    const meta = SysModule.getSystemMeta(forceSchema);
+    const auth = AuthModule.getAuthContext(null, meta.users);
+    const tabPayload = ProjectModule.getTabPayload(tabId, auth.effectiveUser, {
+      milestones: meta.milestones,
+      forceRefresh,
+      forceSchema
+    });
+    return { ok: true, data: tabPayload };
+  } catch (err) {
+    console.error('[apiGetTabData]', err);
+    return { ok: false, error: err.message || String(err) };
+  }
+}
+
+function apiSaveProject(payload) {
+  try {
+    const ss = SysModule.ensureInitialized(false);
+    const freshUsers = AuthModule.readUsersFromSheet(ss);
+    const auth = AuthModule.getAuthContext(ss, freshUsers);
+    const result = ProjectModule.saveProject(auth.effectiveUser, payload);
+    return { ok: true, data: result };
+  } catch (err) {
+    console.error('[apiSaveProject]', err);
+    return { ok: false, error: err.message || String(err) };
+  }
+}
+
+function apiAdminMilestoneAction(actionPayload) {
+  try {
+    const auth = AuthModule.getAuthContext();
+    const result = SnapshotModule.executeMilestoneAction(
+      auth.effectiveUser,
+      actionPayload && actionPayload.milestoneId,
+      actionPayload && actionPayload.action
+    );
+    return { ok: true, data: result };
+  } catch (err) {
+    console.error('[apiAdminMilestoneAction]', err);
+    return { ok: false, error: err.message || String(err) };
+  }
+}
+
+function apiAdminUsersAction(userPayload) {
+  try {
+    const auth = AuthModule.getAuthContext();
+    AuthModule.requireEffectiveAdmin(auth.effectiveUser);
+
+    const action = String((userPayload && userPayload.action) || 'LIST').toUpperCase();
+    let users = [];
+    let message = '';
+
+    if (action === 'UPSERT') {
+      users = AuthModule.upsertUser(auth.effectiveUser, userPayload.userRecord || {});
+      message = 'User permissions saved.';
+    } else if (action === 'UPSERT_MANY') {
+      const records = (userPayload && userPayload.userRecords) || [];
+      users = AuthModule.upsertUsers(auth.effectiveUser, records);
+      message = records.length + ' user permission' + (records.length === 1 ? '' : 's') + ' saved.';
+    } else if (action === 'DELETE') {
+      users = AuthModule.deleteUser(auth.effectiveUser, userPayload.email);
+      message = 'User removed.';
+    } else {
+      users = AuthModule.listAllUsers(null, false);
+    }
+
+    return { ok: true, data: { users, message } };
+  } catch (err) {
+    console.error('[apiAdminUsersAction]', err);
+    return { ok: false, error: err.message || String(err) };
+  }
+}
+
+// ============================================================================
+// DIRECTORY & CONTACTS AUTOCOMPLETE (GOOGLE PEOPLE API)
+// ============================================================================
+const PeopleSearchModule = (() => {
+  const CACHE_PREFIX = 'PPL_AC_V3::';
+  const CACHE_TTL_SEC = 21600;
+  const RETURN_LIMIT = 15;
+  const PAGE_SIZE = 10;
+
+  function enrichWithRoles_(candidates, existingUsers) {
+    const roleMap = new Map(existingUsers.map(u => [u.email.toLowerCase(), u]));
+    return candidates.map(c => {
+      const match = roleMap.get(c.email);
+      return {
+        email: c.email,
+        displayName: (match && match.displayName) || c.displayName,
+        source: c.source,
+        existingRole: match ? match.role : ''
+      };
+    });
+  }
+
+  function searchDirectoryAndContacts(adminUser, rawQuery) {
+    AuthModule.requireEffectiveAdmin(adminUser);
+    const q = String(rawQuery || '').trim();
+    if (q.length < 2) return { suggestions: [], warning: '' };
+
+    const qLower = q.toLowerCase();
+    const existingUsers = AuthModule.listAllUsers(null, false);
+    const cached = readSuggestionCache_(qLower);
+    if (cached) {
+      return {
+        suggestions: enrichWithRoles_(cached.suggestions, existingUsers),
+        complete: !!cached.complete,
+        warning: ''
+      };
+    }
+
+    const byEmail = new Map();
+
+    function addCandidate_(emailRaw, nameRaw, sourceLabel) {
+      const email = String(emailRaw || '').trim().toLowerCase();
+      if (!email || !email.includes('@')) return;
+      if (/^(room|resource|equip)\./i.test(email) || email.endsWith('@resource.calendar.google.com')) return;
+      if (/\broom$/i.test(String(nameRaw || '').trim())) return;
+      if (byEmail.has(email)) return;
+
+      const displayName = String(nameRaw || '').trim() || SysModule.formatNameFromEmail(email);
+      byEmail.set(email, { email, displayName, source: sourceLabel });
+    }
+
+    let ingestTruncated = false;
+
+    function ingestPersonList_(list, sourceLabel) {
+      if (!Array.isArray(list)) return;
+      for (let i = 0; i < list.length; i++) {
+        const p = (list[i] && list[i].person) ? list[i].person : list[i];
+        if (!p || !Array.isArray(p.emailAddresses)) continue;
+        const bestName = (Array.isArray(p.names) && p.names[0] && p.names[0].displayName) || '';
+        for (let e = 0; e < p.emailAddresses.length; e++) {
+          addCandidate_(p.emailAddresses[e].value, bestName, sourceLabel);
+          if (byEmail.size >= RETURN_LIMIT * 2) {
+            ingestTruncated = true;
+            return;
+          }
+        }
+      }
+    }
+
+    function searchDirectorySource_(source) {
+      const dirRes = People.People.searchDirectoryPeople({
+        query: q,
+        readMask: 'names,emailAddresses',
+        sources: [source],
+        pageSize: PAGE_SIZE
+      });
+      const people = (dirRes && dirRes.people) || [];
+      const beforeCount = byEmail.size;
+      ingestPersonList_(people, 'DIRECTORY');
+      return {
+        added: byEmail.size - beforeCount,
+        rawCount: people.length
+      };
+    }
+
+    // 1. Instant local match against configured _SYS_USERS
+    existingUsers.forEach(u => {
+      if (u.email.includes(qLower) || (u.displayName || '').toLowerCase().includes(qLower)) {
+        addCandidate_(u.email, u.displayName, 'SYS_USERS');
+      }
+    });
+
+    let warning = '';
+    let directoryComplete = false;
+    if (typeof People === 'undefined') {
+      warning = 'Enable "People API" in Apps Script Services (+) to search the company directory.';
+    } else {
+      let dirMatchCount = 0;
+
+      // Profiles first. Shared directory contacts are a second corpus, queried only
+      // when no employee matched, so a normal name does not wait on both.
+      try {
+        const profile = searchDirectorySource_('DIRECTORY_SOURCE_TYPE_DOMAIN_PROFILE');
+        dirMatchCount = profile.added;
+        if (profile.rawCount > 0) {
+          directoryComplete = profile.rawCount < PAGE_SIZE && !ingestTruncated;
+        } else {
+          const shared = searchDirectorySource_('DIRECTORY_SOURCE_TYPE_DOMAIN_CONTACT');
+          dirMatchCount += shared.added;
+          directoryComplete = shared.rawCount < PAGE_SIZE && !ingestTruncated;
+        }
+      } catch (dirErr) {
+        warning = 'Directory lookup unavailable (' + (dirErr.message || dirErr) + ').';
+        directoryComplete = false;
+      }
+
+      // 3. Only query personal/other contacts when the corporate directory returned 0 matches
+      if (dirMatchCount === 0 && byEmail.size === 0) {
+        try {
+          const cRes = People.People.searchContacts({
+            query: q,
+            readMask: 'names,emailAddresses',
+            pageSize: 8
+          });
+          if (cRes && cRes.results) {
+            ingestPersonList_(cRes.results, 'CONTACTS');
+            if (cRes.results.length >= 8) directoryComplete = false;
+          }
+        } catch (_) {}
+
+        if (byEmail.size === 0) {
+          try {
+            const oRes = People.OtherContacts.search({
+              query: q,
+              readMask: 'names,emailAddresses',
+              pageSize: 8
+            });
+            if (oRes && oRes.results) {
+              ingestPersonList_(oRes.results, 'OTHER_CONTACTS');
+              if (oRes.results.length >= 8) directoryComplete = false;
+            }
+          } catch (_) {}
+        }
+      }
+    }
+
+    const baseCandidates = Array.from(byEmail.values())
+      .sort((a, b) => {
+        const aAirbus = a.email.endsWith('@airbus.com') ? 0 : 1;
+        const bAirbus = b.email.endsWith('@airbus.com') ? 0 : 1;
+        if (aAirbus !== bAirbus) return aAirbus - bAirbus;
+        return a.displayName.localeCompare(b.displayName);
+      })
+      .slice(0, RETURN_LIMIT);
+
+    const complete = !warning && directoryComplete && !ingestTruncated;
+    if (!warning && baseCandidates.length > 0) {
+      try {
+        CacheService.getScriptCache().put(
+          CACHE_PREFIX + qLower,
+          JSON.stringify({ suggestions: baseCandidates, complete: complete }),
+          CACHE_TTL_SEC
+        );
+      } catch (_) {}
+    }
+
+    return {
+      suggestions: enrichWithRoles_(baseCandidates, existingUsers),
+      complete: complete,
+      warning
+    };
+  }
+
+  function personMatches_(person, qLower) {
+    const email = String((person && person.email) || '').toLowerCase();
+    const name = String((person && person.displayName) || '').toLowerCase();
+    return email.indexOf(qLower) !== -1 || name.indexOf(qLower) !== -1;
+  }
+
+  function readSuggestionCache_(qLower) {
+    const shortest = Math.max(2, qLower.length - 40);
+    const keys = [];
+    for (let len = qLower.length; len >= shortest; len--) keys.push(CACHE_PREFIX + qLower.substring(0, len));
+
+    let found = {};
+    try {
+      found = CacheService.getScriptCache().getAll(keys) || {};
+    } catch (_) {
+      return null;
+    }
+
+    for (let len = qLower.length; len >= shortest; len--) {
+      const raw = found[CACHE_PREFIX + qLower.substring(0, len)];
+      if (!raw) continue;
+      let parsed;
+      try {
+        parsed = JSON.parse(raw);
+      } catch (_) {
+        continue;
+      }
+      if (!parsed || !Array.isArray(parsed.suggestions)) continue;
+      if (len === qLower.length) return parsed;
+      if (!parsed.complete) continue;
+      const filtered = [];
+      for (let i = 0; i < parsed.suggestions.length; i++) {
+        if (personMatches_(parsed.suggestions[i], qLower)) filtered.push(parsed.suggestions[i]);
+      }
+      return { suggestions: filtered, complete: true };
+    }
+    return null;
+  }
+
+  return { searchDirectoryAndContacts };
+})();
+
+function apiSearchPeople(query) {
+  try {
+    const auth = AuthModule.getAuthContext();
+    const data = PeopleSearchModule.searchDirectoryAndContacts(auth.effectiveUser, query);
+    return { ok: true, data };
+  } catch (err) {
+    console.error('[apiSearchPeople]', err);
+    return { ok: false, error: err.message || String(err) };
+  }
+}
+
+// ============================================================================
+// BLOCK 9: SOFT MONITORING OF MANUAL ID EDITS + CACHE INVALIDATION
+// ============================================================================
+function onEdit(e) {
+  if (!e || !e.range) return;
+
+  const sheet = e.range.getSheet();
+  if (!sheet) return;
+  const sName = sheet.getName();
+
+  if (sName === APP_CONFIG.SYS_SHEETS.USERS || sName === APP_CONFIG.SYS_SHEETS.SNAPSHOTS) {
+    SysModule.invalidateSystemMeta();
+    return;
+  }
+
+  if (!SysModule.isMainSheet(sheet)) return;
+
+  // Invalidate live data cache whenever the master sheet is edited directly
+  CacheHelper.putRaw(CACHE_KEYS.LAST_WRITE_TS, String(Date.now()), APP_CONFIG.LIVE_CACHE_TTL_SECONDS);
+  CacheHelper.remove(CACHE_KEYS.LIVE_TAB);
+  if (e.range.getRow() <= APP_CONFIG.ROWS.HEADERS) {
+    CacheHelper.remove(CACHE_KEYS.LIVE_SCHEMA);
+    CacheHelper.removePersistent(CACHE_KEYS.PROP_SCHEMA);
+    return;
+  }
+
+  if (e.range.getRow() < APP_CONFIG.ROWS.DATA_START) return;
+  if (e.range.getNumRows() > 1 || e.range.getNumColumns() > 1) return;
+
+  const headerLabel = String(sheet.getRange(APP_CONFIG.ROWS.HEADERS, e.range.getColumn()).getDisplayValue() || '')
+    .replace(/\r?\n/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!/^(topic|project)\s*id(\s*s&s)?$/i.test(headerLabel)) return;
+
+  const newVal = String(e.range.getDisplayValue() || '').trim();
+  if (!newVal) return;
+
+  const ss = e.source || SpreadsheetApp.getActiveSpreadsheet();
+  const targetRow = e.range.getRow();
+
+  // 1. Warn if format is non-standard (without erasing user input)
+  const formatMatch = newVal.match(/^ES-(\d{4,})$/);
+  if (!formatMatch) {
+    ss.toast(
+      'ID "' + newVal + '" does not match the uppercase ES-XXXX format (e.g., ES-0472).',
+      '⚠️ Non-standard ID format',
+      8
+    );
+    return;
+  }
+
+  // 2. Check for duplicates and current max sequence in the sheet
+  const enteredNum = parseInt(formatMatch[1], 10);
+  const lastRow = sheet.getLastRow();
+  let maxOtherNum = 0;
+  let duplicateRow = 0;
+
+  if (lastRow >= APP_CONFIG.ROWS.DATA_START) {
+    const numRows = lastRow - APP_CONFIG.ROWS.DATA_START + 1;
+    const idColumn = e.range.getColumn();
+    const allIds = sheet.getRange(APP_CONFIG.ROWS.DATA_START, idColumn, numRows, 1).getDisplayValues();
+
+    for (let r = 0; r < numRows; r++) {
+      const rowNum = APP_CONFIG.ROWS.DATA_START + r;
+      if (rowNum === targetRow) continue;
+
+      const cellId = (allIds[r][0] || '').trim();
+      if (!cellId) continue;
+
+      if (cellId.toUpperCase() === newVal.toUpperCase()) duplicateRow = rowNum;
+
+      const m = cellId.match(/^ES-(\d+)$/i);
+      if (m && parseInt(m[1], 10) > maxOtherNum) {
+        maxOtherNum = parseInt(m[1], 10);
+      }
+    }
+  }
+
+  if (duplicateRow > 0) {
+    ss.toast(
+      'ID "' + newVal + '" already exists on row ' + duplicateRow + '.',
+      '⚠️ Duplicate ID detected',
+      10
+    );
+    return;
+  }
+
+  // 3. Synchronize with historical sequence counter (_SYS_SNAPSHOTS!K2)
+  const snapSheet = ss.getSheetByName(APP_CONFIG.SYS_SHEETS.SNAPSHOTS);
+  const savedSeq = snapSheet ? (parseInt(snapSheet.getRange('K2').getValue(), 10) || 0) : 0;
+  const highWater = Math.max(maxOtherNum, savedSeq);
+
+  if (enteredNum <= highWater) {
+    ss.toast(
+      'Note: "' + newVal + '" is less than or equal to the last issued number (ES-' +
+      String(highWater).padStart(4, '0') + '). Please check that it was not already used in an older snapshot.',
+      'ℹ️ Historical ID number',
+      8
+    );
+  } else if (snapSheet) {
+    snapSheet.getRange('K1:K2').setValues([['LastEsSeq'], [enteredNum]]);
+  }
+}

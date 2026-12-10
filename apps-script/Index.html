@@ -1,0 +1,3337 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <base target="_top">
+  <meta charset="utf-8">
+  <title>S&S Topics Portfolio — 3Digit</title>
+  <?!= include('Styles'); ?>
+</head>
+<body>
+
+  <!-- BOOT SCREEN -->
+  <div id="bootLoader" class="boot-loader">
+    <div class="spinner" id="bootSpinner"></div>
+    <div class="loader-text" id="bootTitle">Loading S&amp;S Topics Portfolio…</div>
+    <div class="loader-sub" id="bootSub">Reading Master Sheet and milestones</div>
+  </div>
+
+  <!-- INDEPENDENT SAFEGUARD: Catches any JS syntax error or network timeout -->
+  <script>
+    window.__APP_BOOTED__ = false;
+    window.addEventListener('error', function (evt) {
+      var box = document.getElementById('bootLoader');
+      if (box && box.style.display !== 'none') {
+        var sp = document.getElementById('bootSpinner');
+        if (sp) sp.style.display = 'none';
+        document.getElementById('bootTitle').textContent = 'JavaScript error detected in Index.html';
+        document.getElementById('bootTitle').style.color = '#B3261E';
+        document.getElementById('bootSub').textContent =
+          (evt.message || 'Unknown error') + (evt.lineno ? ' (line ' + evt.lineno + ')' : '');
+      }
+    });
+    setTimeout(function () {
+      var box = document.getElementById('bootLoader');
+      if (!window.__APP_BOOTED__ && box && box.style.display !== 'none') {
+        document.getElementById('bootTitle').textContent = 'The server is taking longer than expected to respond…';
+        document.getElementById('bootSub').innerHTML =
+          'Check your connection or <button class="btn btn-primary-blue btn-sm" onclick="location.reload()">Reload page</button>';
+      }
+    }, 35000);
+  </script>
+
+  <!-- SERVER OPERATION OVERLAY -->
+  <div id="busyVeil" class="busy-veil">
+    <div class="spinner"></div>
+    <div id="busyTitle" class="loader-text">Processing…</div>
+    <div id="busySub" class="loader-sub">Please wait a few seconds</div>
+  </div>
+
+  <!-- TOAST NOTIFICATION STACK -->
+  <div id="toastStack" class="toast-stack"></div>
+
+  <!-- =====================================================================
+       MAIN APPLICATION
+       ===================================================================== -->
+  <div class="app-shell">
+
+    <header class="topbar">
+      <div class="brand-group">
+        <div class="brand-badge">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <rect x="3" y="3" width="18" height="18" rx="3"></rect><path d="M3 9h18M9 21V9"></path>
+          </svg>
+        </div>
+        <div class="brand-titles">
+          <div class="brand-title">S&amp;S Topics Portfolio — 3Digit</div>
+          <div class="brand-subtitle" id="appSubTitle">Source sheet: S&amp;S Projects Database</div>
+        </div>
+      </div>
+
+      <div class="topbar-actions">
+        <button type="button" class="btn btn-tonal btn-sm" onclick="refreshCurrentTab()">
+          ↻ Refresh
+        </button>
+
+        <!-- DEMO SETTINGS BUTTON (visible for every signed-in user) -->
+        <button type="button" id="btnDemoSettings" class="btn btn-demo btn-sm" onclick="openDemoModal()">
+          ⚙ Demo Settings
+        </button>
+
+        <!-- ADMINISTRATION BUTTON (Visible when active role is Admin) -->
+        <button type="button" id="btnOpenAdmin" class="btn btn-admin btn-sm" style="display:none;" onclick="openAdminModal('MILESTONES')">
+          Administration
+        </button>
+
+        <div class="user-chip" id="userChip">
+          <span class="user-avatar" id="userAvatar">U</span>
+          <span class="user-name" id="userName">User</span>
+          <span class="scope-pill" id="userScopePill">Read-only</span>
+        </div>
+      </div>
+    </header>
+
+    <main class="workspace-main">
+      <!-- SEQUENTIAL MILESTONE TABS -->
+      <nav id="milestoneNav" class="milestone-nav-shell" aria-label="Budget milestones"></nav>
+
+      <!-- CONTEXT BANNER -->
+      <section id="contextBanner" class="context-banner is-live-banner"></section>
+
+      <!-- KPI SUMMARY -->
+      <section class="kpi-strip">
+        <div class="kpi-card">
+          <div class="kpi-label">Displayed Topics</div>
+          <div class="kpi-value" id="kpiCount">0</div>
+          <div class="kpi-sub" id="kpiCountSub">In active tab</div>
+        </div>
+        <div class="kpi-card">
+          <div class="kpi-label" id="kpiY1Label">2027 Budget (k€)</div>
+          <div class="kpi-value" id="kpiY1Value">0</div>
+          <div class="kpi-sub" id="kpiY1Sub">Selected metric</div>
+        </div>
+        <div class="kpi-card">
+          <div class="kpi-label">Cumulative OP 2028–2032 (k€)</div>
+          <div class="kpi-value" id="kpiOpRangeValue">0</div>
+          <div class="kpi-sub">5-year horizon (2028 to 2032)</div>
+        </div>
+        <div class="kpi-card">
+          <div class="kpi-label">Validated Topics</div>
+          <div class="kpi-value" id="kpiValidatedValue">0</div>
+          <div class="kpi-sub" id="kpiPrioritySub">0 in High / Absolute Priority</div>
+        </div>
+      </section>
+
+      <!-- FILTER TOOLBAR -->
+      <section class="toolbar-card">
+        <div class="toolbar-left">
+          <div class="search-box">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2">
+              <circle cx="11" cy="11" r="8"></circle><line x1="21" y1="21" x2="16.65" y2="16.65"></line>
+            </svg>
+            <input type="text" id="searchInput" class="search-input" placeholder="Search ID, topic, type, manager, 3Digit…" oninput="onSearchInput()">
+          </div>
+
+          <select id="filterType" class="filter-select" onchange="applyFiltersAndRender()">
+            <option value="ALL">All Types</option>
+          </select>
+
+          <select id="filter3d" class="filter-select" onchange="applyFiltersAndRender()">
+            <option value="ALL">All 3Digits</option>
+          </select>
+
+          <select id="filterForum" class="filter-select" onchange="applyFiltersAndRender()">
+            <option value="ALL">All Forums</option>
+          </select>
+
+          <select id="filterStatus" class="filter-select" onchange="applyFiltersAndRender()">
+            <option value="ALL">All Statuses</option>
+          </select>
+
+          <select id="filterFundingL1" class="filter-select" onchange="onFundingL1Change()">
+            <option value="ALL">All Funding L1</option>
+          </select>
+
+          <select id="filterFundingL2" class="filter-select" onchange="applyFiltersAndRender()">
+            <option value="ALL">All Funding L2</option>
+          </select>
+
+          <button type="button" class="btn btn-tonal btn-sm btn-reset-filters" id="btnResetFilters" disabled onclick="resetFilters()">
+            ↺ Reset filters
+          </button>
+        </div>
+
+        <div class="toolbar-right">
+          <button type="button" id="btnGridEdit" class="btn btn-tonal btn-sm" style="display:none;" onclick="toggleGridEdit()">Edit table</button>
+          <select id="metricSelect" class="filter-select metric-select" onchange="applyFiltersAndRender()">
+            <option value="TOTAL_BUDGET">k€ View: Total Budget (OPEX + CAPEX)</option>
+            <option value="OPEX">k€ View: OPEX only</option>
+            <option value="CAPEX_ALL">k€ View: Total CAPEX (SDP + IM)</option>
+            <option value="CAPEX_SDP">k€ View: CAPEX SDP</option>
+            <option value="CAPEX_IM">k€ View: CAPEX IM</option>
+            <option value="SAVINGS">k€ View: Savings (Business Case)</option>
+            <option value="REVENUES">k€ View: Additional Revenues</option>
+            <option value="RC">k€ View: Recurring Costs (RC)</option>
+          </select>
+        </div>
+      </section>
+
+      <!-- MAIN DATA TABLE -->
+      <section class="canvas-table-card">
+        <div id="gridEditBar" class="grid-edit-bar" style="display:none;">
+          <span>Table edit — Enter moves down, Shift+Enter up, Tab moves across. Filters and the k€ view stay active.</span>
+          <span id="gridEditStatus" class="grid-edit-status"></span>
+        </div>
+        <div class="table-scroll">
+          <table class="data-table" id="projectsTable">
+            <thead id="tableHead"></thead>
+            <tbody id="tableBody"></tbody>
+            <tfoot id="tableFoot"></tfoot>
+          </table>
+          <div id="emptyState" class="empty-state" style="display:none;">
+            No topics match the selected filters.
+          </div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+
+  <!-- =====================================================================
+       PROJECT OVERLAY (VIEW / CREATE / EDIT — 108 COLUMNS)
+       ===================================================================== -->
+  <div id="projectOverlay" class="overlay-backdrop" onclick="onProjectBackdropClick(event)">
+    <div class="project-modal" role="dialog" aria-modal="true">
+      <div class="pm-header">
+        <div class="pm-header-left">
+          <span class="id-badge" id="pmIdBadge">ES-XXXX</span>
+          <div class="pm-title-wrap">
+            <div class="pm-title" id="pmTitle">Topic Details</div>
+            <div class="pm-meta" id="pmMetaChips"></div>
+          </div>
+        </div>
+        <div style="display:flex; align-items:center; gap:8px; flex-shrink:0;">
+          <button type="button" id="btnDuplicateInModal" class="btn btn-tonal btn-sm" style="display:none;" onclick="duplicateFromCurrentModal()">
+            ⧉ Duplicate
+          </button>
+          <button type="button" class="btn btn-ghost btn-sm" onclick="closeProjectOverlay()">✕ Close</button>
+        </div>
+      </div>
+
+      <div class="pm-body">
+        <aside class="pm-sidebar">
+          <div class="pm-field-search-wrap">
+            <input type="text" id="pmFieldSearch" class="pm-field-search" placeholder="Search a column (e.g., CAPEX, KPI…)" oninput="applyModalFilterView()">
+          </div>
+          <div id="pmCatList" class="pm-cat-list"></div>
+        </aside>
+
+        <div id="pmContent" class="pm-content"></div>
+      </div>
+
+      <div class="pm-footer">
+        <div class="pm-footer-hint" id="pmFooterHint"></div>
+        <div class="pm-footer-actions">
+          <button type="button" class="btn btn-tonal" onclick="closeProjectOverlay()">Cancel / Close</button>
+          <button type="button" id="btnSaveProject" class="btn btn-primary-green" onclick="submitProjectForm()">
+            Save Changes
+          </button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+
+  <!-- =====================================================================
+       DEMO SETTINGS MODAL (FREELY SWITCH OWN 3DIGIT SCOPE)
+       ===================================================================== -->
+  <div id="demoOverlay" class="overlay-backdrop" onclick="if(event.target.id==='demoOverlay') closeDemoModal()">
+    <div class="admin-modal demo-modal" role="dialog" aria-modal="true">
+      <div class="pm-header">
+        <div class="pm-header-left">
+          <span class="chip chip-amber">DEVELOPER MODE</span>
+          <div class="pm-title-wrap">
+            <div class="pm-title">Demo Settings — Test a 3Digit Scope</div>
+          </div>
+        </div>
+        <button type="button" class="btn btn-ghost btn-sm" onclick="closeDemoModal()">✕ Close</button>
+      </div>
+
+      <div class="admin-body">
+        <div style="font-size:12.5px; color:var(--text-secondary); margin-bottom:14px;">
+          Actual identity: <strong id="demoRealEmail"></strong> (<span id="demoRealRole"></span>).<br>
+          Choose any role, including Admin. This button stays visible so you can switch back to your real role.
+        </div>
+
+        <div style="font-weight:700; font-size:12.5px; margin-bottom:8px;">1. Choose the role to simulate:</div>
+        <div class="demo-role-grid">
+          <button type="button" class="demo-role-opt" id="demoOptAdmin" onclick="selectDemoRole('ADMIN')">
+            <div class="demo-role-title">ADMIN</div>
+            <div class="demo-role-desc">Full permissions + Snapshots + All 3Digits</div>
+          </button>
+          <button type="button" class="demo-role-opt" id="demoOptEditor" onclick="selectDemoRole('EDITOR')">
+            <div class="demo-role-title">EDITOR (3Digit)</div>
+            <div class="demo-role-desc">Editing restricted to the scopes checked below</div>
+          </button>
+          <button type="button" class="demo-role-opt" id="demoOptViewer" onclick="selectDemoRole('VIEWER')">
+            <div class="demo-role-title">VIEWER</div>
+            <div class="demo-role-desc">Read-only access across the entire portfolio</div>
+          </button>
+        </div>
+
+        <div id="demo3dSection" style="background:var(--bg-surface); border:1px solid var(--border-subtle); border-radius:var(--radius-lg); padding:14px 16px;">
+          <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:6px;">
+            <span style="font-weight:700; font-size:12.5px;">2. Writable 3Digit scopes:</span>
+            <span style="display:flex; gap:6px;">
+              <button type="button" class="btn btn-tonal btn-sm" style="height:24px; font-size:11px;" onclick="toggleAllDemo3d(true)">Select all</button>
+              <button type="button" class="btn btn-tonal btn-sm" style="height:24px; font-size:11px;" onclick="toggleAllDemo3d(false)">Clear all</button>
+            </span>
+          </div>
+          <div id="demo3dPills" class="demo-3d-grid"></div>
+        </div>
+      </div>
+
+      <div class="pm-footer">
+        <button type="button" class="btn btn-tonal" onclick="resetDemoToRealAdmin()">Switch back to your real role</button>
+        <div class="pm-footer-actions">
+          <button type="button" class="btn btn-ghost" onclick="closeDemoModal()">Cancel</button>
+          <button type="button" class="btn btn-primary-blue" onclick="applyDemoScope()">Apply this scope</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+
+  <!-- =====================================================================
+       ADMINISTRATION MODAL (SNAPSHOTS & USER PERMISSIONS)
+       ===================================================================== -->
+  <div id="adminOverlay" class="overlay-backdrop" onclick="if(event.target.id==='adminOverlay') closeAdminModal()">
+    <div class="admin-modal" role="dialog" aria-modal="true">
+      <div class="pm-header">
+        <div class="pm-header-left">
+          <span class="chip chip-purple">ADMINISTRATION</span>
+          <div class="pm-title-wrap">
+            <div class="pm-title">Milestone Management (Snapshots) &amp; 3Digit Permissions</div>
+          </div>
+        </div>
+        <button type="button" class="btn btn-ghost btn-sm" onclick="closeAdminModal()">✕ Close</button>
+      </div>
+
+      <div class="admin-subtabs">
+        <button type="button" id="admTabMilestones" class="admin-subtab is-active" onclick="switchAdminSubtab('MILESTONES')">
+          1. Milestones &amp; Snapshots (OP → Landing)
+        </button>
+        <button type="button" id="admTabUsers" class="admin-subtab" onclick="switchAdminSubtab('USERS')">
+          2. Users &amp; 3Digit Scopes (_SYS_USERS)
+        </button>
+      </div>
+
+      <div class="admin-body">
+        <div id="admPaneMilestones">
+          <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px; margin-bottom:14px;">
+            <div style="font-size:12.5px; color:var(--text-secondary);">
+              Freezing a milestone duplicates the master Google Sheet in Drive, flattens all formulas into raw values, and unlocks the tab in read-only mode.
+            </div>
+            <div id="admDriveLinks" style="display:flex; gap:8px;"></div>
+          </div>
+          <div id="milestoneAdminList" class="milestone-admin-list"></div>
+        </div>
+
+        <div id="admPaneUsers" style="display:none;">
+          <div class="user-form-card">
+            <div style="font-weight:700; margin-bottom:4px; font-size:13.5px;">Add or update user access in _SYS_USERS</div>
+            <div style="font-size:12.5px; color:var(--text-secondary); margin-bottom:10px;">Search a name, then press Enter. Each person gets a line. New people start as Editor. One Save writes the whole list.</div>
+            <div class="field-item email-ac-wrap" id="usrEmailAcWrap">
+              <label class="field-label">Airbus Email (@airbus.com)</label>
+              <input
+                type="text"
+                id="usrEmailInput"
+                class="f-control"
+                placeholder="Search name or email, then press Enter…"
+                autocomplete="off"
+                spellcheck="false"
+                oninput="onUsrEmailInput()"
+                onkeydown="onUsrEmailKeydown(event)"
+                onfocus="onUsrEmailInput()"
+              >
+              <div id="usrEmailDropdown" class="email-ac-dropdown" style="display:none;"></div>
+            </div>
+            <div id="usrPendingList" class="user-pending-list"></div>
+            <div id="usrQuick3dChips" style="display:flex; flex-wrap:wrap; gap:6px; margin-top:10px;"></div>
+            <div style="display:flex; justify-content:flex-end; margin-top:12px;">
+              <button type="button" id="usrSaveBtn" class="btn btn-primary-blue" onclick="saveUserAccess()">Save</button>
+            </div>
+          </div>
+
+          <table class="users-table">
+            <thead>
+              <tr>
+                <th>User</th>
+                <th>Email</th>
+                <th>Role</th>
+                <th>3Digit Scope</th>
+                <th style="text-align:right;">Actions</th>
+              </tr>
+            </thead>
+            <tbody id="usersTableBody"></tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+  </div>
+
+
+  <!-- =====================================================================
+       CLIENT-SIDE JAVASCRIPT LOGIC
+       ===================================================================== -->
+  <script>
+    const STATE = {
+      user: null,
+      realUser: null,
+      demoOverride: null,
+      demoDraft: { role: 'ADMIN', scopes: new Set() },
+      authMutationSeq: 0,
+
+      isLiveSynced: false,
+      isSyncingLive: false,
+      rowsLoading: false,
+      rowLoadSeq: 0,
+      liveSyncError: '',
+
+      appInfo: {},
+      milestones: [],
+      activeTabId: 'PROJECTS',
+      tabCache: {},
+      years: [],
+      finColsByYear: {},
+      colMap: {},
+      filteredRows: [],
+      sort: { key: 'ID', dir: 'asc' },
+      searchTimer: null,
+      gridEdit: false,
+      gridSeq: 0,
+      gridInflight: 0,
+      gridPending: {},
+      gridQueues: null,
+
+      modal: {
+        isOpen: false,
+        mode: 'VIEW',
+        projectRow: null,
+        sourceRow: null,
+        canEdit: false,
+        isDirty: false,
+        dirtyKeys: new Set(),
+        baseValuesByKey: {},
+        openedHeaderSig: '',
+        selectedCatId: 'ALL'
+      },
+
+      adminUsers: []
+    };
+
+    document.addEventListener('DOMContentLoaded', initApp);
+    document.addEventListener('keydown', (e) => {
+      if (e.key !== 'Escape') return;
+      if (typeof closeAllCustomFilterMenus === 'function' && closeAllCustomFilterMenus()) return;
+      if (document.getElementById('demoOverlay').classList.contains('is-open')) closeDemoModal();
+      else if (document.getElementById('adminOverlay').classList.contains('is-open')) closeAdminModal();
+      else if (STATE.modal.isOpen) closeProjectOverlay();
+    });
+    (function bindLiveGridEdit() {
+      const body = document.getElementById('tableBody');
+      if (!body || body.dataset.gridBound) return;
+      body.dataset.gridBound = '1';
+      body.addEventListener('keydown', onTableGridKeyDown);
+      body.addEventListener('focusout', onTableGridFocusOut);
+    })();
+
+    function callServer(fnName, payload) {
+      return new Promise((resolve, reject) => {
+        const runner = google.script.run
+          .withSuccessHandler(res => (res && res.ok) ? resolve(res.data) : reject(new Error((res && res.error) || 'Server error.')))
+          .withFailureHandler(err => reject(new Error((err && err.message) || String(err))));
+        if (payload === undefined) runner[fnName]();
+        else runner[fnName](payload);
+      });
+    }
+
+    async function initApp() {
+      try {
+        const boot = await callServer('apiBootstrap');
+        window.__APP_BOOTED__ = true;
+        STATE.user = boot.user;
+        STATE.realUser = boot.realUser;
+        STATE.demoOverride = boot.demoOverride;
+        STATE.milestones = boot.milestones || [];
+        STATE.appInfo = boot.appInfo || {};
+        STATE.tabCache['PROJECTS'] = boot.initialTab;
+        STATE.activeTabId = 'PROJECTS';
+
+        STATE.rowsLoading = Boolean(boot.initialTab && boot.initialTab.rowsComplete === false);
+        STATE.isLiveSynced = Boolean(boot.isLiveSynced) && !STATE.rowsLoading;
+        STATE.isSyncingLive = STATE.rowsLoading || !STATE.isLiveSynced;
+        STATE.liveSyncError = '';
+
+        renderTopbarUser();
+        renderMilestoneTabs();
+        activateTabPayload(boot.initialTab, true);
+        document.getElementById('bootLoader').style.display = 'none';
+
+        if (STATE.rowsLoading) loadRemainingRows();
+        else if (!STATE.isLiveSynced) runInitialLiveSync();
+      } catch (err) {
+        window.__APP_BOOTED__ = true;
+        document.getElementById('bootSpinner').style.display = 'none';
+        document.getElementById('bootTitle').textContent = 'Error during initial load';
+        document.getElementById('bootTitle').style.color = '#B3261E';
+        document.getElementById('bootSub').textContent = err.message || String(err);
+        showToast(err.message, 'error', 8000);
+      }
+    }
+
+    function mergeLiveRows(payload, extraRows, distinct3Digits) {
+      const byRow = {};
+      (payload.rows || []).forEach(row => { byRow[row._row] = row; });
+      (extraRows || []).forEach(row => { byRow[row._row] = row; });
+      const merged = Object.keys(byRow).map(key => byRow[key]);
+      merged.sort((a, b) => a._row - b._row);
+      payload.rows = merged;
+      const distinct = {};
+      (payload.distinct3Digits || []).concat(distinct3Digits || []).forEach(code => {
+        if (code) distinct[code] = true;
+      });
+      merged.forEach(row => { if (row._3d) distinct[row._3d] = true; });
+      payload.distinct3Digits = Object.keys(distinct).sort();
+    }
+
+    function paintLiveRowsSoftly() {
+      const scroller = document.querySelector('.table-scroll');
+      const top = scroller ? scroller.scrollTop : 0;
+      const left = scroller ? scroller.scrollLeft : 0;
+      const payload = STATE.tabCache['PROJECTS'];
+      if (!payload || STATE.activeTabId !== 'PROJECTS') return;
+      populateFilterSelects(payload, false);
+      renderTableHeader();
+      applyFiltersAndRender();
+      if (scroller) {
+        scroller.scrollTop = top;
+        scroller.scrollLeft = left;
+      }
+    }
+
+    async function loadRemainingRows() {
+      const seq = ++STATE.rowLoadSeq;
+      STATE.rowsLoading = true;
+      STATE.isSyncingLive = true;
+      STATE.liveSyncError = '';
+      if (STATE.tabCache['PROJECTS']) renderContextBanner(STATE.tabCache['PROJECTS']);
+      try {
+        let guard = 0;
+        while (guard < 200) {
+          guard += 1;
+          if (seq !== STATE.rowLoadSeq) return;
+          const payload = STATE.tabCache['PROJECTS'];
+          if (!payload || payload.rowsComplete !== false) break;
+          if (!(payload.nextSheetRow <= payload.lastSheetRow)) break;
+          const res = await callServer('apiLoadMoreRows', {
+            startRow: payload.nextSheetRow,
+            lastSheetRow: payload.lastSheetRow,
+            headerSig: payload.headerSig
+          });
+          if (seq !== STATE.rowLoadSeq) return;
+          mergeLiveRows(payload, res.rows, res.distinct3Digits);
+          payload.nextSheetRow = res.nextSheetRow;
+          payload.rowsComplete = Boolean(res.rowsComplete);
+          payload._fromCache = false;
+          paintLiveRowsSoftly();
+          if (payload.rowsComplete) break;
+        }
+        if (seq !== STATE.rowLoadSeq) return;
+        const payload = STATE.tabCache['PROJECTS'];
+        if (payload) payload.rowsComplete = true;
+        STATE.rowsLoading = false;
+        STATE.isSyncingLive = false;
+        STATE.isLiveSynced = true;
+        STATE.liveSyncError = '';
+        if (payload) renderContextBanner(payload);
+        if (STATE.activeTabId === 'PROJECTS') applyFiltersAndRender();
+      } catch (err) {
+        if (seq !== STATE.rowLoadSeq) return;
+        STATE.rowsLoading = false;
+        STATE.isSyncingLive = false;
+        STATE.isLiveSynced = false;
+        STATE.liveSyncError = err.message || 'Could not load the rest of the topics';
+        if (STATE.tabCache['PROJECTS']) renderContextBanner(STATE.tabCache['PROJECTS']);
+        showToast(STATE.liveSyncError, 'error', 7000);
+      }
+    }
+
+    async function runInitialLiveSync() {
+      const seqAtStart = STATE.authMutationSeq;
+      STATE.isSyncingLive = true;
+      STATE.liveSyncError = '';
+      if (STATE.activeTabId === 'PROJECTS' && STATE.tabCache['PROJECTS']) {
+        renderContextBanner(STATE.tabCache['PROJECTS']);
+      }
+
+      try {
+        const res = await callServer('apiSyncLiveState');
+        if (STATE.authMutationSeq === seqAtStart) {
+          STATE.user = res.user;
+          STATE.realUser = res.realUser;
+          STATE.demoOverride = res.demoOverride;
+        }
+        STATE.milestones = res.milestones || STATE.milestones;
+        STATE.appInfo = res.appInfo || STATE.appInfo;
+        STATE.tabCache['PROJECTS'] = res.liveTab;
+        STATE.isLiveSynced = true;
+        STATE.isSyncingLive = false;
+        STATE.liveSyncError = '';
+
+        renderTopbarUser();
+        renderMilestoneTabs();
+
+        if (STATE.activeTabId === 'PROJECTS') {
+          activateTabPayload(res.liveTab, false);
+
+          // If the user opened a project in read-only mode while syncing, unlock/refresh it in place
+          if (STATE.modal.isOpen && STATE.modal.projectRow && !STATE.modal.isDirty) {
+            const curId = STATE.modal.projectRow._id;
+            const curRowNum = STATE.modal.projectRow._row;
+            const freshRow = (res.liveTab.rows || []).find(r => r._id === curId) ||
+                             (res.liveTab.rows || []).find(r => r._row === curRowNum);
+            if (freshRow) {
+              const canEditNow = canUserEdit3d(freshRow._3d);
+              const viewSnapshot = {
+                selectedCatId: STATE.modal.selectedCatId,
+                searchVal: document.getElementById('pmFieldSearch').value,
+                scrollTop: document.getElementById('pmContent').scrollTop
+              };
+              STATE.modal.projectRow = freshRow;
+              STATE.modal.canEdit = canEditNow;
+              STATE.modal.mode = canEditNow ? 'UPDATE' : 'VIEW';
+              STATE.modal.openedHeaderSig = res.liveTab.headerSig || '';
+              buildAndOpenProjectModal(viewSnapshot);
+            } else {
+              closeProjectOverlay(true);
+              showToast('The inspected topic was moved or removed in the Master Sheet.', 'info');
+            }
+          }
+        }
+      } catch (syncErr) {
+        STATE.isLiveSynced = false;
+        STATE.isSyncingLive = false;
+        STATE.liveSyncError = syncErr.message || 'Verification failed';
+        if (STATE.activeTabId === 'PROJECTS' && STATE.tabCache['PROJECTS']) {
+          renderContextBanner(STATE.tabCache['PROJECTS']);
+          applyFiltersAndRender();
+        }
+        showToast('Master Sheet verification failed — editing remains locked. Click Refresh to retry.', 'error', 7000);
+      }
+    }
+
+    // =========================================================================
+    // 1. TOPBAR, EFFECTIVE PROFILE & DEMO SETTINGS
+    // =========================================================================
+    function renderTopbarUser() {
+      const u = STATE.user || {};
+
+      if (STATE.appInfo && STATE.appInfo.spreadsheetTitle) {
+        document.getElementById('appSubTitle').textContent = STATE.appInfo.spreadsheetTitle + ' • ' + (STATE.appInfo.mainSheetName || 'S&S Projects Database');
+      }
+
+      const initials = (u.displayName || u.email || 'U').split(/\s+/).map(p => p.charAt(0).toUpperCase()).slice(0, 2).join('');
+      document.getElementById('userAvatar').textContent = initials || 'U';
+      document.getElementById('userName').textContent = u.displayName || u.email || 'User';
+      document.getElementById('userChip').title = u.email || '';
+
+      const demoBtn = document.getElementById('btnDemoSettings');
+      demoBtn.style.display = 'inline-flex';
+      if (u.isDemoMode) {
+        demoBtn.classList.add('is-simulating');
+        const simLabel = u.role === 'EDITOR' ? ('EDITOR: ' + u.allowed3Digits.join(',')) : u.role;
+        demoBtn.textContent = '🎭 Demo [' + simLabel + ']';
+      } else {
+        demoBtn.classList.remove('is-simulating');
+        demoBtn.textContent = '⚙ Demo Settings';
+      }
+
+      document.getElementById('btnOpenAdmin').style.display = u.isAdmin ? 'inline-flex' : 'none';
+
+      const pill = document.getElementById('userScopePill');
+      pill.className = 'scope-pill';
+      if (u.isAdmin) {
+        pill.textContent = 'ADMIN • ALL';
+        pill.classList.add('is-admin');
+      } else if (u.role === 'EDITOR' && u.allowed3Digits && u.allowed3Digits.length > 0) {
+        pill.textContent = 'Edit: ' + u.allowed3Digits.join(', ');
+      } else {
+        pill.textContent = 'Read-only';
+        pill.classList.add('is-viewer');
+      }
+    }
+
+    function openDemoModal() {
+      if (!STATE.realUser) return;
+      document.getElementById('demoRealEmail').textContent = STATE.realUser.email;
+      document.getElementById('demoRealRole').textContent = STATE.realUser.role || 'VIEWER';
+
+      const curRole = STATE.user.role || 'ADMIN';
+      const curScopes = (curRole === 'EDITOR' && Array.isArray(STATE.user.allowed3Digits))
+        ? STATE.user.allowed3Digits
+        : ['ESA'];
+
+      STATE.demoDraft.role = curRole;
+      STATE.demoDraft.scopes = new Set(curScopes);
+
+      renderDemoModalControls();
+      document.getElementById('demoOverlay').classList.add('is-open');
+    }
+
+    function closeDemoModal() {
+      document.getElementById('demoOverlay').classList.remove('is-open');
+    }
+
+    function selectDemoRole(role) {
+      STATE.demoDraft.role = role;
+      renderDemoModalControls();
+    }
+
+    function toggleDemoScopePill(code) {
+      if (STATE.demoDraft.scopes.has(code)) STATE.demoDraft.scopes.delete(code);
+      else STATE.demoDraft.scopes.add(code);
+      renderDemoModalControls();
+    }
+
+    function toggleAllDemo3d(selectAll) {
+      const allCodes = getAvailable3Digits();
+      STATE.demoDraft.scopes = selectAll ? new Set(allCodes) : new Set();
+      renderDemoModalControls();
+    }
+
+    function getAvailable3Digits() {
+      const payload = STATE.tabCache['PROJECTS'] || STATE.tabCache[STATE.activeTabId];
+      return (payload && payload.distinct3Digits && payload.distinct3Digits.length)
+        ? payload.distinct3Digits
+        : ['ESA', 'EST', 'ESV', 'ESX', 'ESL', 'ESP'];
+    }
+
+    function renderDemoModalControls() {
+      const r = STATE.demoDraft.role;
+      document.getElementById('demoOptAdmin').classList.toggle('is-selected', r === 'ADMIN');
+      document.getElementById('demoOptEditor').classList.toggle('is-selected', r === 'EDITOR');
+      document.getElementById('demoOptViewer').classList.toggle('is-selected', r === 'VIEWER');
+
+      const sec3d = document.getElementById('demo3dSection');
+      sec3d.style.opacity = r === 'EDITOR' ? '1' : '0.45';
+      sec3d.style.pointerEvents = r === 'EDITOR' ? 'auto' : 'none';
+
+      const codes = getAvailable3Digits();
+      document.getElementById('demo3dPills').innerHTML = codes.map(c => {
+        const checked = STATE.demoDraft.scopes.has(c);
+        return '<span class="demo-3d-pill ' + (checked ? 'is-checked' : '') + '" onclick="toggleDemoScopePill(\'' + escAttr(c) + '\')">' +
+                 (checked ? '✓ ' : '+ ') + escHtml(c) +
+               '</span>';
+      }).join('');
+    }
+
+    async function applyDemoScope() {
+      const role = STATE.demoDraft.role;
+      const scopes = Array.from(STATE.demoDraft.scopes);
+      if (role === 'EDITOR' && scopes.length === 0) {
+        showToast('Check at least one 3Digit scope (e.g., ESA) or choose VIEWER.', 'error');
+        return;
+      }
+
+      const isBackToRealAdmin = (role === 'ADMIN');
+      setBusy(true, 'Applying demo scope…', '');
+      try {
+        const res = await callServer('apiSetDemoScope', {
+          active: !isBackToRealAdmin,
+          role: isBackToRealAdmin ? 'RESET' : role,
+          allowed3Digits: scopes
+        });
+        applyNewAuthState(res);
+        closeDemoModal();
+        showToast('Active scope: ' + STATE.user.role + (STATE.user.allowed3Digits.length ? ' (' + STATE.user.allowed3Digits.join(', ') + ')' : ''), 'success');
+      } catch (err) {
+        showToast(err.message, 'error');
+      } finally {
+        setBusy(false);
+      }
+    }
+
+    async function resetDemoToRealAdmin() {
+      setBusy(true, 'Switching back to actual Administrator profile…', '');
+      try {
+        const res = await callServer('apiSetDemoScope', { active: false, role: 'RESET' });
+        applyNewAuthState(res);
+        closeDemoModal();
+        showToast('Switched back to your real role (' + STATE.user.role + ').', 'success');
+      } catch (err) {
+        showToast(err.message, 'error');
+      } finally {
+        setBusy(false);
+      }
+    }
+
+    function applyNewAuthState(res) {
+      STATE.authMutationSeq++;
+      STATE.user = res.user;
+      STATE.realUser = res.realUser;
+      STATE.demoOverride = res.demoOverride;
+      renderTopbarUser();
+      const payload = STATE.tabCache[STATE.activeTabId];
+      if (payload) {
+        renderContextBanner(payload);
+        populateFilterSelects(payload, false);
+        applyFiltersAndRender();
+      }
+    }
+
+    function isLiveWriteUnlocked() {
+      return Boolean(STATE.isLiveSynced && !STATE.isSyncingLive && !STATE.liveSyncError);
+    }
+
+    function canUserEdit3d(target3d) {
+      const u = STATE.user;
+      if (!u) return false;
+      if (u.isAdmin || u.role === 'ADMIN') return true;
+      if (u.role !== 'EDITOR' || !Array.isArray(u.allowed3Digits)) return false;
+      const clean = String(target3d || '').trim().toUpperCase();
+      if (!clean) return false;
+      return u.allowed3Digits.includes('ALL') || u.allowed3Digits.includes(clean);
+    }
+
+    function canUserHaveCreatePerm() {
+      const u = STATE.user;
+      if (!u || STATE.activeTabId !== 'PROJECTS') return false;
+      if (u.isAdmin || u.role === 'ADMIN') return true;
+      return u.role === 'EDITOR' && Array.isArray(u.allowed3Digits) && u.allowed3Digits.length > 0;
+    }
+
+    function canUserCreateProject() {
+      return canUserHaveCreatePerm() && isLiveWriteUnlocked();
+    }
+
+    // =========================================================================
+    // 2. MILESTONE NAVIGATION (PROJECTS -> OP -> FC1 -> FC2 -> FC3 -> LANDING)
+    // =========================================================================
+    function renderMilestoneTabs() {
+      const nav = document.getElementById('milestoneNav');
+      const parts = [];
+
+      STATE.milestones.forEach((m, idx) => {
+        if (idx > 0) parts.push('<span class="m-step-arrow">›</span>');
+        const isLocked = !m.isLive && m.status !== 'UNLOCKED';
+        const isActive = STATE.activeTabId === m.id;
+
+        const cls = ['m-tab', m.isLive ? 'is-live' : '', isActive ? 'is-active' : '', isLocked ? 'is-locked' : ''].filter(Boolean).join(' ');
+        let iconHtml = '';
+        let tagHtml = '';
+        let subText = escHtml(m.period || '');
+
+        if (m.isLive) {
+          iconHtml = '<span class="live-dot"></span>';
+          tagHtml = '<span class="m-status-tag tag-live">LIVE</span>';
+          subText = 'Editable master sheet';
+        } else if (isLocked) {
+          iconHtml = svgLockIcon();
+          tagHtml = '<span class="m-status-tag tag-locked">Locked</span>';
+        } else {
+          iconHtml = svgCameraIcon();
+          tagHtml = '<span class="m-status-tag tag-snap">Frozen</span>';
+          if (m.frozenAt) subText = 'Snapshot ' + formatShortDate(m.frozenAt);
+        }
+
+        parts.push(
+          '<button type="button" class="' + cls + '" onclick="onMilestoneTabClick(\'' + escAttr(m.id) + '\')">' +
+            '<div class="m-tab-top"><span class="m-tab-label">' + iconHtml + escHtml(m.label) + '</span>' + tagHtml + '</div>' +
+            '<div class="m-tab-sub">' + subText + '</div>' +
+          '</button>'
+        );
+      });
+
+      nav.innerHTML = parts.join('');
+    }
+
+    async function onMilestoneTabClick(tabId) {
+      const m = STATE.milestones.find(x => x.id === tabId);
+      if (!m) return;
+
+      if (!m.isLive && m.status !== 'UNLOCKED') {
+        if (STATE.user && STATE.user.isAdmin) {
+          showToast('Milestone ' + m.label + ' is locked: opening Admin panel.', 'info');
+          openAdminModal('MILESTONES');
+        } else {
+          showToast('Milestone "' + m.label + '" is still locked by the administrator.', 'info');
+        }
+        return;
+      }
+
+      if (STATE.activeTabId === tabId && STATE.tabCache[tabId]) return;
+
+      if (STATE.tabCache[tabId]) {
+        STATE.activeTabId = tabId;
+        renderMilestoneTabs();
+        activateTabPayload(STATE.tabCache[tabId], false);
+        return;
+      }
+
+      setBusy(true, 'Loading milestone ' + m.label + '…', 'Reading frozen snapshot from Google Drive');
+      try {
+        const payload = await callServer('apiGetTabData', tabId);
+        STATE.tabCache[tabId] = payload;
+        STATE.activeTabId = tabId;
+        renderMilestoneTabs();
+        activateTabPayload(payload, false);
+      } catch (err) {
+        showToast(err.message, 'error', 6000);
+      } finally {
+        setBusy(false);
+      }
+    }
+
+    async function refreshCurrentTab() {
+      STATE.rowLoadSeq += 1;
+      STATE.rowsLoading = false;
+      const tabId = STATE.activeTabId;
+      setBusy(true, 'Refreshing data…', 'Verifying Master Sheet columns, rows, and permissions');
+      try {
+        if (tabId === 'PROJECTS') {
+          const res = await callServer('apiSyncLiveState', { forceSchema: true });
+          STATE.user = res.user;
+          STATE.realUser = res.realUser;
+          STATE.demoOverride = res.demoOverride;
+          STATE.milestones = res.milestones || STATE.milestones;
+          STATE.appInfo = res.appInfo || STATE.appInfo;
+          STATE.tabCache['PROJECTS'] = res.liveTab;
+          STATE.isLiveSynced = true;
+          STATE.isSyncingLive = false;
+          STATE.liveSyncError = '';
+
+          renderTopbarUser();
+          renderMilestoneTabs();
+          activateTabPayload(res.liveTab, false);
+        } else {
+          const payload = await callServer('apiGetTabData', {
+            tabId,
+            forceRefresh: true,
+            forceSchema: true
+          });
+          STATE.tabCache[tabId] = payload;
+          activateTabPayload(payload, false);
+        }
+        showToast('Data synchronized with Google Sheets.', 'success');
+      } catch (err) {
+        if (tabId === 'PROJECTS') {
+          STATE.isLiveSynced = false;
+          STATE.isSyncingLive = false;
+          STATE.liveSyncError = err.message || 'Refresh failed';
+          if (STATE.tabCache['PROJECTS']) {
+            renderContextBanner(STATE.tabCache['PROJECTS']);
+            applyFiltersAndRender();
+          }
+        }
+        showToast(err.message, 'error');
+      } finally {
+        setBusy(false);
+      }
+    }
+
+    // =========================================================================
+    // 3. CONTEXT BANNER, FILTERS & MAIN DATA TABLE
+    // =========================================================================
+    function activateTabPayload(payload, resetFilterDropdowns) {
+      const schema = payload.schema || [];
+      const idxByRole = (r) => { const c = schema.find(x => x.role === r); return c ? c.idx : -1; };
+
+      STATE.colMap = {
+        id: idxByRole('ID'),
+        type: idxByRole('TOPIC_TYPE'),
+        name: idxByRole('NAME'),
+        desc: idxByRole('DESC'),
+        owner3d: idxByRole('OWNER_3D'),
+        dptOwner: idxByRole('DPT_OWNER'),
+        forum: idxByRole('FORUM'),
+        fundingL1: idxByRole('FUNDING_L1'),
+        fundingL2: idxByRole('FUNDING_L2'),
+        pm: idxByRole('PM'),
+        focal: idxByRole('FOCAL'),
+        status: idxByRole('STATUS'),
+        scoreVal: idxByRole('SCORE_VAL'),
+        scorePrio: idxByRole('SCORE_PRIO'),
+        group: idxByRole('GROUP')
+      };
+
+      const yearSet = new Set();
+      const finColsByYear = {};
+      schema.forEach(col => {
+        if (col.finYear) {
+          yearSet.add(col.finYear);
+          if (!finColsByYear[col.finYear]) finColsByYear[col.finYear] = [];
+          finColsByYear[col.finYear].push(col);
+        }
+      });
+      STATE.finColsByYear = finColsByYear;
+      STATE.years = Array.from(yearSet).sort((a, b) => a - b);
+      if (!STATE.years.length) STATE.years = [2026, 2027, 2028, 2029, 2030, 2031, 2032];
+
+      renderContextBanner(payload);
+      populateFilterSelects(payload, resetFilterDropdowns);
+      renderTableHeader();
+      applyFiltersAndRender();
+    }
+
+    function renderContextBanner(payload) {
+      const banner = document.getElementById('contextBanner');
+      if (!payload.isReadOnlyTab) {
+        const showCreateBtn = canUserHaveCreatePerm();
+
+        if (STATE.rowsLoading) {
+          banner.className = 'context-banner is-syncing-banner';
+          const shown = (STATE.tabCache['PROJECTS'] && STATE.tabCache['PROJECTS'].rows)
+            ? STATE.tabCache['PROJECTS'].rows.length
+            : 0;
+          banner.innerHTML =
+            '<div class="banner-info">' +
+              '<div class="banner-icon"><span class="sync-inline-spinner"></span></div>' +
+              '<div>' +
+                '<div class="banner-title">Loading the rest of the topics… (' + shown + ' shown)</div>' +
+                '<div class="banner-desc">You can search, filter, and open topics already on screen. Editing unlocks when the list is complete.</div>' +
+              '</div>' +
+            '</div>';
+          return;
+        }
+
+        if (STATE.isSyncingLive) {
+          banner.className = 'context-banner is-syncing-banner';
+          const lockedBtnHtml = showCreateBtn
+            ? '<button type="button" class="btn btn-primary-green" disabled title="Locked until Master Sheet synchronization completes">+ Add Topic</button>'
+            : '';
+          banner.innerHTML =
+            '<div class="banner-info">' +
+              '<div class="banner-icon"><span class="sync-inline-spinner"></span></div>' +
+              '<div>' +
+                '<div class="banner-title">Synchronizing with Master Sheet… (Read-only until verified)</div>' +
+                '<div class="banner-desc">Displaying cached portfolio while verifying live rows, columns, and permissions on Google Sheets.</div>' +
+              '</div>' +
+            '</div>' +
+            '<div class="banner-actions">' + lockedBtnHtml + '</div>';
+          return;
+        }
+
+        if (!STATE.isLiveSynced) {
+          banner.className = 'context-banner is-sync-error-banner';
+          banner.innerHTML =
+            '<div class="banner-info">' +
+              '<div class="banner-icon">⚠</div>' +
+              '<div>' +
+                '<div class="banner-title">Master Sheet Verification Required — Editing Locked</div>' +
+                '<div class="banner-desc">' + escHtml(STATE.liveSyncError || 'Live state not yet verified.') + ' • Click Retry Sync to unlock topic creation and editing.</div>' +
+              '</div>' +
+            '</div>' +
+            '<div class="banner-actions">' +
+              '<button type="button" class="btn btn-amber btn-sm" onclick="refreshCurrentTab()">↻ Retry Sync</button>' +
+            '</div>';
+          return;
+        }
+
+        banner.className = 'context-banner is-live-banner';
+        const colCount = payload.schema ? payload.schema.length : '';
+        const scopeDesc = STATE.user && STATE.user.isAdmin
+          ? 'Administrator mode: editing enabled across all 3Digit departments.'
+          : (STATE.user && STATE.user.allowed3Digits && STATE.user.allowed3Digits.length > 0
+              ? 'Editing enabled on your scope (' + STATE.user.allowed3Digits.join(', ') + '). Other topics open in read-only mode.'
+              : 'Global read-only mode: click any topic to inspect its ' + colCount + ' columns.');
+
+        const addBtnHtml = showCreateBtn
+          ? '<button type="button" class="btn btn-primary-green" onclick="openCreateProjectModal()">+ Add Topic</button>'
+          : '';
+
+        banner.innerHTML =
+          '<div class="banner-info">' +
+            '<div class="banner-icon">✎</div>' +
+            '<div><div class="banner-title">Active Working Database (Topics Tab) • Verified Live</div><div class="banner-desc">' + escHtml(scopeDesc) + '</div>' + missingRolesWarning(payload) + '</div>' +
+          '</div>' +
+          '<div class="banner-actions">' + addBtnHtml + '</div>';
+      } else {
+        banner.className = 'context-banner is-snap-banner';
+        const info = payload.snapshotInfo || {};
+        const dateLabel = info.frozenAt ? formatLongDate(info.frozenAt) : 'Unknown date';
+        const authorLabel = info.frozenBy ? ' by ' + info.frozenBy : '';
+
+        let actionsHtml = '';
+        if (STATE.user && STATE.user.isAdmin) {
+          if (info.fileUrl) actionsHtml += '<a class="btn btn-tonal btn-sm" href="' + escAttr(info.fileUrl) + '" target="_blank" rel="noopener">Open Frozen Sheet ↗</a>';
+          actionsHtml += '<button type="button" class="btn btn-amber btn-sm" onclick="openAdminModal(\'MILESTONES\')">Manage Snapshot</button>';
+        }
+
+        banner.innerHTML =
+          '<div class="banner-info">' +
+            '<div class="banner-icon">' + svgCameraIcon(18) + '</div>' +
+            '<div>' +
+              '<div class="banner-title">Frozen Archive — Milestone ' + escHtml(info.label || payload.tabId) + ' (' + escHtml(info.period || '') + ')</div>' +
+              '<div class="banner-desc">Snapshot frozen on ' + escHtml(dateLabel + authorLabel) + ' • Read-only view.</div>' +
+            '</div>' +
+          '</div>' +
+          '<div class="banner-actions">' + actionsHtml + '</div>';
+      }
+    }
+
+    function missingRolesWarning(payload) {
+      if (!payload || payload.isReadOnlyTab || !Array.isArray(payload.missingRoles) || !payload.missingRoles.length) return '';
+      return '<div class="banner-desc">Missing expected Sheet header role(s): ' + escHtml(payload.missingRoles.join(', ')) + '.</div>';
+    }
+
+    const FILTER_SELECT_IDS = ['filterType', 'filter3d', 'filterForum', 'filterStatus', 'filterFundingL1', 'filterFundingL2'];
+
+    document.addEventListener('click', (evt) => {
+      if (!evt.target.closest('.cselect-wrap')) closeAllCustomFilterMenus();
+    });
+
+    function closeAllCustomFilterMenus() {
+      let closedAny = false;
+      document.querySelectorAll('.cselect-wrap.is-open').forEach(wrap => {
+        wrap.classList.remove('is-open');
+        closedAny = true;
+      });
+      return closedAny;
+    }
+
+    function syncAllFilterDropdowns() {
+      FILTER_SELECT_IDS.forEach(syncFilterDropdownUI);
+    }
+
+    function syncFilterDropdownUI(selectId) {
+      const sel = document.getElementById(selectId);
+      if (!sel) return;
+
+      let wrap = sel.parentElement;
+      if (!wrap || !wrap.classList.contains('cselect-wrap')) {
+        wrap = document.createElement('div');
+        wrap.className = 'cselect-wrap';
+        wrap.setAttribute('data-select-id', selectId);
+        sel.parentNode.insertBefore(wrap, sel);
+        wrap.appendChild(sel);
+        sel.classList.add('is-native-hidden');
+
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'cselect-btn';
+        btn.addEventListener('click', () => toggleCustomFilterMenu(selectId));
+        wrap.appendChild(btn);
+
+        const menu = document.createElement('div');
+        menu.className = 'cselect-menu';
+        wrap.appendChild(menu);
+      }
+
+      const btn = wrap.querySelector('.cselect-btn');
+      const selectedOpt = sel.options[sel.selectedIndex] || sel.options[0];
+      const labelText = selectedOpt ? selectedOpt.textContent : '';
+      const isFiltered = sel.value && sel.value !== 'ALL';
+      let labelHtml = escHtml(labelText);
+      if (selectId === 'filterType' && isFiltered) {
+        const vis = getTopicTypeVisual(sel.value);
+        labelHtml = '<span class="cselect-type-ico ' + (vis ? vis.icoClass : '') + '">' + (vis ? vis.iconSvg : '') + '</span>' + escHtml(labelText);
+      }
+
+      btn.classList.toggle('is-filtered', Boolean(isFiltered));
+      btn.innerHTML =
+        '<span class="cselect-btn-label">' + labelHtml + '</span>' +
+        '<svg class="cselect-chevron" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"></polyline></svg>';
+
+      if (wrap.classList.contains('is-open')) {
+        renderCustomFilterMenuContent(selectId);
+      }
+    }
+
+    function toggleCustomFilterMenu(selectId) {
+      const sel = document.getElementById(selectId);
+      if (!sel || !sel.parentElement) return;
+      const wrap = sel.parentElement;
+      const wasOpen = wrap.classList.contains('is-open');
+
+      closeAllCustomFilterMenus();
+      if (wasOpen) return;
+
+      renderCustomFilterMenuContent(selectId);
+      wrap.classList.add('is-open');
+
+      const menu = wrap.querySelector('.cselect-menu');
+      menu.style.left = '0';
+      menu.style.right = 'auto';
+      const rect = menu.getBoundingClientRect();
+      if (rect.right > window.innerWidth - 16) {
+        menu.style.left = 'auto';
+        menu.style.right = '0';
+      }
+
+      const searchInp = menu.querySelector('.cselect-search');
+      if (searchInp) setTimeout(() => searchInp.focus(), 10);
+    }
+
+    function renderCustomFilterMenuContent(selectId) {
+      const sel = document.getElementById(selectId);
+      const wrap = sel.parentElement;
+      const menu = wrap.querySelector('.cselect-menu');
+      const opts = Array.from(sel.options);
+      const showSearch = opts.length > 10;
+
+      const searchHtml = showSearch
+        ? '<div class="cselect-search-wrap">' +
+            '<input type="text" class="cselect-search" placeholder="Filter options…" oninput="filterCustomSelectOptions(this)">' +
+          '</div>'
+        : '';
+
+      const itemsHtml = opts.map((opt, idx) => {
+        const isSelected = opt.value === sel.value;
+        const rawText = opt.textContent || '';
+        const cleanItemLabel = idx === 0 ? rawText : rawText.replace(/^[^:]+:\s*/, '');
+        let itemInner = escHtml(cleanItemLabel);
+        if (selectId === 'filterType' && idx > 0) {
+          const vis = getTopicTypeVisual(opt.value);
+          itemInner = '<span class="cselect-type-ico ' + (vis ? vis.icoClass : '') + '">' + (vis ? vis.iconSvg : '') + '</span><span>' + escHtml(cleanItemLabel) + '</span>';
+        }
+        return (
+          '<button type="button" class="cselect-item' + (isSelected ? ' is-selected' : '') + '" ' +
+                  'data-opt-idx="' + idx + '" ' +
+                  'data-search="' + escAttr(cleanItemLabel.toLowerCase()) + '" ' +
+                  'onclick="pickCustomSelectOption(\'' + escAttr(selectId) + '\', ' + idx + ')">' +
+            '<span class="cselect-item-text" title="' + escAttr(cleanItemLabel) + '">' + itemInner + '</span>' +
+            (isSelected ? '<span class="cselect-check">✓</span>' : '') +
+          '</button>'
+        );
+      }).join('');
+
+      menu.innerHTML = searchHtml + '<div class="cselect-list">' + itemsHtml + '</div>';
+    }
+
+    function filterCustomSelectOptions(inputEl) {
+      const q = (inputEl.value || '').trim().toLowerCase();
+      const list = inputEl.closest('.cselect-menu').querySelector('.cselect-list');
+      list.querySelectorAll('.cselect-item').forEach((btn, idx) => {
+        if (idx === 0 && !q) { btn.style.display = ''; return; }
+        const hay = btn.getAttribute('data-search') || '';
+        btn.style.display = (!q || hay.indexOf(q) !== -1) ? '' : 'none';
+      });
+    }
+
+    function pickCustomSelectOption(selectId, optIndex) {
+      const sel = document.getElementById(selectId);
+      if (!sel || !sel.options[optIndex]) return;
+      sel.selectedIndex = optIndex;
+      closeAllCustomFilterMenus();
+      syncFilterDropdownUI(selectId);
+      if (typeof sel.onchange === 'function') sel.onchange();
+    }
+
+    function populateFilterSelects(payload, resetValues) {
+      const rows = payload.rows || [];
+      const prevType = resetValues ? 'ALL' : document.getElementById('filterType').value;
+      const prev3d = resetValues ? 'ALL' : document.getElementById('filter3d').value;
+      const prevForum = resetValues ? 'ALL' : document.getElementById('filterForum').value;
+      const prevStatus = resetValues ? 'ALL' : document.getElementById('filterStatus').value;
+      const prevFundL1 = resetValues ? 'ALL' : document.getElementById('filterFundingL1').value;
+      const prevFundL2 = resetValues ? 'ALL' : document.getElementById('filterFundingL2').value;
+
+      const selType = document.getElementById('filterType');
+      const typeOptions = mergeChoiceLabels(
+        schemaOptionsForRole(payload, 'TOPIC_TYPE'),
+        extractDistinctColValues(rows, STATE.colMap.type)
+      );
+      selType.innerHTML = '<option value="ALL">All Types</option>' +
+        typeOptions.map(t => '<option value="' + escAttr(t) + '">Type: ' + escHtml(t) + '</option>').join('');
+      selType.value = [...selType.options].some(o => o.value === prevType) ? prevType : 'ALL';
+
+      const sel3d = document.getElementById('filter3d');
+      const opts3d = ['<option value="ALL">All 3Digits</option>'];
+      if (STATE.user && !STATE.user.isAdmin && STATE.user.allowed3Digits && STATE.user.allowed3Digits.length > 0) {
+        opts3d.push('<option value="__MINE__">★ My Scope (' + escHtml(STATE.user.allowed3Digits.join(', ')) + ')</option>');
+      }
+      (payload.distinct3Digits || []).forEach(d => opts3d.push('<option value="' + escAttr(d) + '">3Digit: ' + escHtml(d) + '</option>'));
+      sel3d.innerHTML = opts3d.join('');
+      sel3d.value = [...sel3d.options].some(o => o.value === prev3d) ? prev3d : 'ALL';
+
+      const selForum = document.getElementById('filterForum');
+      const forums = mergeChoiceLabels(schemaOptionsForRole(payload, 'FORUM'), extractDistinctColValues(rows, STATE.colMap.forum));
+      selForum.innerHTML = '<option value="ALL">All Forums</option>' + forums.map(f => '<option value="' + escAttr(f) + '">Forum: ' + escHtml(f) + '</option>').join('');
+      selForum.value = [...selForum.options].some(o => o.value === prevForum) ? prevForum : 'ALL';
+
+      const selStatus = document.getElementById('filterStatus');
+      const statuses = mergeChoiceLabels(schemaOptionsForRole(payload, 'STATUS'), extractDistinctColValues(rows, STATE.colMap.status));
+      selStatus.innerHTML = '<option value="ALL">All Statuses</option>' + statuses.map(s => '<option value="' + escAttr(s) + '">Status: ' + escHtml(s) + '</option>').join('');
+      selStatus.value = [...selStatus.options].some(o => o.value === prevStatus) ? prevStatus : 'ALL';
+
+      const selFundL1 = document.getElementById('filterFundingL1');
+      const fundingsL1 = mergeChoiceLabels(schemaOptionsForRole(payload, 'FUNDING_L1'), extractDistinctColValues(rows, STATE.colMap.fundingL1));
+      selFundL1.innerHTML = '<option value="ALL">All Funding L1</option>' +
+        fundingsL1.map(f => '<option value="' + escAttr(f) + '">Funding L1: ' + escHtml(f) + '</option>').join('');
+      selFundL1.value = [...selFundL1.options].some(o => o.value === prevFundL1) ? prevFundL1 : 'ALL';
+
+      populateFundingL2Select(rows, selFundL1.value, prevFundL2);
+      syncAllFilterDropdowns();
+      const typeWrap = document.getElementById('filterType').closest('.cselect-wrap');
+      if (STATE.colMap.type === -1 && typeOptions.length === 0) {
+        document.getElementById('filterType').value = 'ALL';
+        syncFilterDropdownUI('filterType');
+        if (typeWrap) typeWrap.style.display = 'none';
+      } else if (typeWrap) {
+        typeWrap.style.display = '';
+      }
+    }
+
+    function populateFundingL2Select(rows, activeFundL1, prevFundL2) {
+      const selFundL2 = document.getElementById('filterFundingL2');
+      const colL1 = STATE.colMap.fundingL1;
+      const scopedRows = (activeFundL1 && activeFundL1 !== 'ALL' && colL1 >= 0)
+        ? rows.filter(r => String(r.v[colL1] || '').trim() === activeFundL1)
+        : rows;
+      const fundingsL2 = mergeChoiceLabels(
+        schemaOptionsForRole(STATE.tabCache[STATE.activeTabId], 'FUNDING_L2'),
+        extractDistinctColValues(scopedRows, STATE.colMap.fundingL2)
+      );
+      selFundL2.innerHTML = '<option value="ALL">All Funding L2</option>' +
+        fundingsL2.map(f => '<option value="' + escAttr(f) + '">Funding L2: ' + escHtml(f) + '</option>').join('');
+      selFundL2.value = [...selFundL2.options].some(o => o.value === prevFundL2) ? prevFundL2 : 'ALL';
+      syncFilterDropdownUI('filterFundingL2');
+    }
+
+    function onFundingL1Change() {
+      const payload = STATE.tabCache[STATE.activeTabId];
+      const rows = (payload && payload.rows) || [];
+      const curL1 = document.getElementById('filterFundingL1').value;
+      const curL2 = document.getElementById('filterFundingL2').value;
+      populateFundingL2Select(rows, curL1, curL2);
+      applyFiltersAndRender();
+    }
+
+    function schemaOptionsForRole(payload, role) {
+      const col = (payload && payload.schema || []).find(c => c.role === role);
+      return (col && Array.isArray(col.options)) ? col.options : [];
+    }
+
+    function mergeChoiceLabels(primary, extra) {
+      const seen = new Set();
+      const out = [];
+      const lists = [primary || [], extra || []];
+      for (let i = 0; i < lists.length; i++) {
+        for (let j = 0; j < lists[i].length; j++) {
+          const label = String(lists[i][j] || '').trim();
+          if (!label || label === '-') continue;
+          const key = label.toLowerCase();
+          if (seen.has(key)) continue;
+          seen.add(key);
+          out.push(label);
+        }
+      }
+      return out;
+    }
+
+    function extractDistinctColValues(rows, colIdx) {
+      if (colIdx === undefined || colIdx < 0) return [];
+      const set = new Set();
+      rows.forEach(r => {
+        const v = String(r.v[colIdx] || '').trim();
+        if (v && v !== '-') set.add(v);
+      });
+      return Array.from(set).sort((a, b) => a.localeCompare(b));
+    }
+
+    function onSearchInput() {
+      clearTimeout(STATE.searchTimer);
+      STATE.searchTimer = setTimeout(applyFiltersAndRender, 120);
+    }
+
+    function resetFilters() {
+      closeAllCustomFilterMenus();
+      document.getElementById('searchInput').value = '';
+      document.getElementById('filterType').value = 'ALL';
+      document.getElementById('filter3d').value = 'ALL';
+      document.getElementById('filterForum').value = 'ALL';
+      document.getElementById('filterStatus').value = 'ALL';
+      document.getElementById('filterFundingL1').value = 'ALL';
+      const payload = STATE.tabCache[STATE.activeTabId];
+      populateFundingL2Select((payload && payload.rows) || [], 'ALL', 'ALL');
+      syncAllFilterDropdowns();
+      applyFiltersAndRender();
+    }
+
+    function currentCalendarYear() {
+      return new Date().getFullYear();
+    }
+
+    function yearMetricColumns(finColsByYear, year, metricMode) {
+      const yearCols = (finColsByYear && finColsByYear[year]) || [];
+      const matches = [];
+      for (let i = 0; i < yearCols.length; i++) {
+        const col = yearCols[i];
+        const metric = col.finMetric;
+        const match = metricMode === 'TOTAL_BUDGET'
+          ? (metric === 'OPEX' || metric === 'CAPEX_SDP' || metric === 'CAPEX_IM')
+          : (metricMode === 'CAPEX_ALL' ? (metric === 'CAPEX_SDP' || metric === 'CAPEX_IM') : metric === metricMode);
+        if (match) matches.push(col);
+      }
+      return matches;
+    }
+
+    function editableYearColumn(finColsByYear, year, metricMode) {
+      const matches = yearMetricColumns(finColsByYear, year, metricMode);
+      return matches.length === 1 ? matches[0] : null;
+    }
+
+    function computeRowYearAmount(rowValues, schema, year, metricMode) {
+      let sum = 0, hasAny = false;
+      const matches = yearMetricColumns(STATE.finColsByYear, year, metricMode);
+      for (let i = 0; i < matches.length; i++) {
+        const raw = rowValues[matches[i].idx];
+        if (raw !== '' && raw !== null && raw !== undefined) {
+          const num = typeof raw === 'number' ? raw : Number(String(raw).replace(/[\s\u00A0\u202F]/g, '').replace(',', '.'));
+          if (!isNaN(num)) { sum += num; hasAny = true; }
+        }
+      }
+      return { val: sum, hasAny };
+    }
+
+    function findNextGridTarget(cells, r, c, dRow, dCol) {
+      if (!cells.length) return null;
+      if (dRow !== 0 && dCol === 0) {
+        const step = dRow > 0 ? 1 : -1;
+        let maxR = cells[0].r, minR = cells[0].r;
+        for (let i = 1; i < cells.length; i++) {
+          if (cells[i].r > maxR) maxR = cells[i].r;
+          if (cells[i].r < minR) minR = cells[i].r;
+        }
+        for (let rr = r + step; rr >= minR && rr <= maxR; rr += step) {
+          for (let i = 0; i < cells.length; i++) {
+            if (cells[i].r === rr && cells[i].c === c) return cells[i];
+          }
+        }
+        return null;
+      }
+      if (dCol === 0) return null;
+      const same = [];
+      for (let i = 0; i < cells.length; i++) if (cells[i].r === r) same.push(cells[i]);
+      same.sort((a, b) => a.c - b.c);
+      let idx = -1;
+      for (let i = 0; i < same.length; i++) if (same[i].c === c) idx = i;
+      const ni = idx + dCol;
+      if (ni >= 0 && ni < same.length) return same[ni];
+      let best = null;
+      for (let i = 0; i < cells.length; i++) {
+        const cell = cells[i];
+        if (dCol > 0) {
+          if (cell.r <= r) continue;
+          if (!best || cell.r < best.r || (cell.r === best.r && cell.c < best.c)) best = cell;
+        } else {
+          if (cell.r >= r) continue;
+          if (!best || cell.r > best.r || (cell.r === best.r && cell.c > best.c)) best = cell;
+        }
+      }
+      return best;
+    }
+
+    function renderTableHeader() {
+      const arrow = (k) => STATE.sort.key !== k ? '' : (STATE.sort.dir === 'asc' ? ' ▲' : ' ▼');
+      const flowYear = currentCalendarYear();
+      const yearHeaders = STATE.years.map(y =>
+        '<th class="num-col is-sortable" onclick="toggleSort(\'Y_' + y + '\')">' + y + ' <span style="font-weight:400; font-size:10px;">(k€)</span>' + arrow('Y_' + y) + '</th>'
+      ).join('');
+      const flowHeaders =
+        '<th class="num-col flow-col is-sortable" onclick="toggleSort(\'ACTUALS\')">Actuals <span class="flow-year">' + flowYear + ' (k€)</span>' + arrow('ACTUALS') + '</th>' +
+        '<th class="num-col flow-col is-sortable" onclick="toggleSort(\'COMMITMENTS\')">Commitments <span class="flow-year">' + flowYear + ' (k€)</span>' + arrow('COMMITMENTS') + '</th>';
+
+      document.getElementById('tableHead').innerHTML =
+        '<tr>' +
+          '<th class="sticky-col-1 is-sortable" onclick="toggleSort(\'ID\')">ID' + arrow('ID') + '</th>' +
+          '<th class="sticky-col-2 is-sortable" onclick="toggleSort(\'TYPE\')">Type' + arrow('TYPE') + '</th>' +
+          '<th class="sticky-col-3 is-sortable" onclick="toggleSort(\'NAME\')">Topic' + arrow('NAME') + '</th>' +
+          '<th class="is-sortable" onclick="toggleSort(\'3D\')">3Digit' + arrow('3D') + '</th>' +
+          '<th class="is-sortable" onclick="toggleSort(\'FORUM\')">Forum' + arrow('FORUM') + '</th>' +
+          '<th class="is-sortable" onclick="toggleSort(\'STATUS\')">Status' + arrow('STATUS') + '</th>' +
+          '<th class="score-col is-sortable" onclick="toggleSort(\'SCORE\')">Priority / Score' + arrow('SCORE') + '</th>' +
+          flowHeaders +
+          yearHeaders +
+          '<th class="num-col is-sortable" onclick="toggleSort(\'TOTAL\')">Total' + arrow('TOTAL') + '</th>' +
+        '</tr>';
+    }
+
+    function toggleSort(sortKey) {
+      if (STATE.sort.key === sortKey) STATE.sort.dir = STATE.sort.dir === 'asc' ? 'desc' : 'asc';
+      else {
+        STATE.sort.key = sortKey;
+        STATE.sort.dir = (sortKey.startsWith('Y_') || sortKey === 'TOTAL' || sortKey === 'SCORE' || sortKey === 'ACTUALS' || sortKey === 'COMMITMENTS') ? 'desc' : 'asc';
+      }
+      renderTableHeader();
+      applyFiltersAndRender();
+    }
+
+    function readTableFilters() {
+      return {
+        q: document.getElementById('searchInput').value.trim().toLowerCase(),
+        fType: document.getElementById('filterType').value,
+        f3d: document.getElementById('filter3d').value,
+        fForum: document.getElementById('filterForum').value,
+        fStatus: document.getElementById('filterStatus').value,
+        fFundL1: document.getElementById('filterFundingL1').value,
+        fFundL2: document.getElementById('filterFundingL2').value,
+        metricMode: document.getElementById('metricSelect').value
+      };
+    }
+
+    function rowPassesFilters(r, f, cm) {
+      const v = r.v;
+      if (f.fType !== 'ALL' && cm.type >= 0 && String(v[cm.type] || '').trim().toLowerCase() !== f.fType.trim().toLowerCase()) return false;
+      if (f.f3d === '__MINE__' && !canUserEdit3d(r._3d)) return false;
+      if (f.f3d !== 'ALL' && f.f3d !== '__MINE__' && r._3d !== f.f3d) return false;
+      if (f.fForum !== 'ALL' && cm.forum >= 0 && String(v[cm.forum] || '').trim() !== f.fForum) return false;
+      if (f.fStatus !== 'ALL' && cm.status >= 0 && String(v[cm.status] || '').trim() !== f.fStatus) return false;
+      if (f.fFundL1 !== 'ALL' && cm.fundingL1 >= 0 && String(v[cm.fundingL1] || '').trim() !== f.fFundL1) return false;
+      if (f.fFundL2 !== 'ALL' && cm.fundingL2 >= 0 && String(v[cm.fundingL2] || '').trim() !== f.fFundL2) return false;
+      if (f.q) {
+        const hay = [r._id, cm.name >= 0 ? v[cm.name] : '', cm.type >= 0 ? v[cm.type] : '', r._3d, cm.dptOwner >= 0 ? v[cm.dptOwner] : '', cm.pm >= 0 ? v[cm.pm] : '', cm.focal >= 0 ? v[cm.focal] : '', cm.group >= 0 ? v[cm.group] : '', cm.desc >= 0 ? v[cm.desc] : ''].join(' ').toLowerCase();
+        if (hay.indexOf(f.q) === -1) return false;
+      }
+      return true;
+    }
+
+    function applyFiltersAndRender() {
+      const payload = STATE.tabCache[STATE.activeTabId];
+      if (!payload) return;
+      commitActiveGridInput(false);
+      if (STATE.gridEdit && (payload.isReadOnlyTab || STATE.activeTabId !== 'PROJECTS' || !canUserHaveCreatePerm() || !isLiveWriteUnlocked())) {
+        STATE.gridEdit = false;
+      }
+      syncGridEditButton();
+
+      const schema = payload.schema || [];
+      const allRows = payload.rows || [];
+      const cm = STATE.colMap;
+      const filters = readTableFilters();
+      const q = filters.q;
+      const fType = filters.fType;
+      const f3d = filters.f3d;
+      const fForum = filters.fForum;
+      const fStatus = filters.fStatus;
+      const fFundL1 = filters.fFundL1;
+      const fFundL2 = filters.fFundL2;
+      const metricMode = filters.metricMode;
+
+      const activeFilterCount =
+        (q ? 1 : 0) +
+        (fType !== 'ALL' ? 1 : 0) +
+        (f3d !== 'ALL' ? 1 : 0) +
+        (fForum !== 'ALL' ? 1 : 0) +
+        (fStatus !== 'ALL' ? 1 : 0) +
+        (fFundL1 !== 'ALL' ? 1 : 0) +
+        (fFundL2 !== 'ALL' ? 1 : 0);
+
+      const resetBtn = document.getElementById('btnResetFilters');
+      resetBtn.disabled = activeFilterCount === 0;
+      resetBtn.classList.toggle('is-active', activeFilterCount > 0);
+      resetBtn.textContent = activeFilterCount > 0
+        ? ('↺ Reset filters (' + activeFilterCount + ')')
+        : '↺ Reset filters';
+        
+      const enriched = [];
+      for (let i = 0; i < allRows.length; i++) {
+        const r = allRows[i];
+        if (!rowPassesFilters(r, filters, cm)) continue;
+        const item = { row: r };
+        recomputeItemAmounts(item, schema, metricMode);
+        enriched.push(item);
+      }
+
+      const dirMul = STATE.sort.dir === 'asc' ? 1 : -1;
+      const sk = STATE.sort.key;
+      enriched.sort((a, b) => {
+        if (sk === 'ID') return a.row._id.localeCompare(b.row._id, undefined, { numeric: true }) * dirMul;
+        if (sk === 'TYPE') return String(cm.type >= 0 ? a.row.v[cm.type] || '' : '').localeCompare(String(cm.type >= 0 ? b.row.v[cm.type] || '' : '')) * dirMul;
+        if (sk === 'NAME') return String(cm.name >= 0 ? a.row.v[cm.name] || '' : '').localeCompare(String(cm.name >= 0 ? b.row.v[cm.name] || '' : '')) * dirMul;
+        if (sk === '3D') return (a.row._3d || '').localeCompare(b.row._3d || '') * dirMul;
+        if (sk === 'FORUM') return String(a.row.v[cm.forum] || '').localeCompare(String(b.row.v[cm.forum] || '')) * dirMul;
+        if (sk === 'STATUS') return String(a.row.v[cm.status] || '').localeCompare(String(b.row.v[cm.status] || '')) * dirMul;
+        if (sk === 'SCORE') return ((cm.scoreVal >= 0 ? (Number(a.row.v[cm.scoreVal]) || -1) : -1) - (cm.scoreVal >= 0 ? (Number(b.row.v[cm.scoreVal]) || -1) : -1)) * dirMul;
+        if (sk === 'ACTUALS') return ((a.currentActuals.val || 0) - (b.currentActuals.val || 0)) * dirMul;
+        if (sk === 'COMMITMENTS') return ((a.currentCommitments.val || 0) - (b.currentCommitments.val || 0)) * dirMul;
+        if (sk === 'TOTAL') return (a.rowTotal - b.rowTotal) * dirMul;
+        if (sk.startsWith('Y_')) { const yr = parseInt(sk.slice(2), 10); return ((a.yearAmounts[yr]?.val || 0) - (b.yearAmounts[yr]?.val || 0)) * dirMul; }
+        return 0;
+      });
+
+      STATE.filteredRows = enriched;
+      const tbody = document.getElementById('tableBody');
+      const tfoot = document.getElementById('tableFoot');
+      const emptyEl = document.getElementById('emptyState');
+
+      if (!enriched.length) {
+        tbody.innerHTML = ''; tfoot.innerHTML = ''; emptyEl.style.display = 'block';
+        updateKpiCards(enriched, allRows.length, {});
+        return;
+      }
+
+      emptyEl.style.display = 'none';
+      const colTotals = {};
+      STATE.years.forEach(y => { colTotals[y] = 0; });
+      let grandTotal = 0;
+      let actualsTotal = 0;
+      let commitmentsTotal = 0;
+
+      const writeUnlocked = isLiveWriteUnlocked();
+      const showDupBtn = !payload.isReadOnlyTab && canUserHaveCreatePerm();
+
+      const rowsHtml = new Array(enriched.length);
+      for (let i = 0; i < enriched.length; i++) {
+        const item = enriched[i], r = item.row, v = r.v;
+        const isEditable = !payload.isReadOnlyTab && writeUnlocked && canUserEdit3d(r._3d);
+        const nameStr = String((cm.name >= 0 ? v[cm.name] : '') || '(Untitled)');
+        const subParts = [];
+        if (cm.dptOwner >= 0 && v[cm.dptOwner]) subParts.push(v[cm.dptOwner]);
+        if (cm.pm >= 0 && v[cm.pm]) subParts.push(v[cm.pm]);
+        else if (cm.group >= 0 && v[cm.group]) subParts.push(v[cm.group]);
+
+        actualsTotal += item.currentActuals.val;
+        commitmentsTotal += item.currentCommitments.val;
+        const rowEditable = Boolean(STATE.gridEdit && isEditable && String(r._id || '').trim());
+        const flowCells = renderFlowCell(schema, r, item.currentActuals, 'ACTUALS', rowEditable, payload, allRows, i, 7) +
+          renderFlowCell(schema, r, item.currentCommitments, 'COMMITMENTS', rowEditable, payload, allRows, i, 8);
+
+        let yearCells = '';
+        for (let yIdx = 0; yIdx < STATE.years.length; yIdx++) {
+          const yr = STATE.years[yIdx];
+          const cellObj = item.yearAmounts[yr];
+          colTotals[yr] += cellObj.val;
+          yearCells += renderYearEditCell(schema, r, yr, cellObj, metricMode, rowEditable, payload, allRows, i, 9 + yIdx);
+        }
+
+        grandTotal += item.rowTotal;
+        const totalCell = totalCellHtml(item);
+
+        const dupBtnHtml = showDupBtn
+          ? '<button type="button" class="btn btn-tonal btn-sm" style="height:26px; padding:0 9px; font-size:11.5px; flex-shrink:0;" ' +
+              (writeUnlocked ? 'title="Duplicate this topic" ' : 'disabled title="Locked until Master Sheet synchronization completes" ') +
+              'onclick="event.stopPropagation(); duplicateProjectFromRow(' + i + ')">⧉ Duplicate</button>'
+          : '';
+
+        const rowCls = (isEditable ? 'is-editable-row' : '') + (rowEditable ? ' is-grid-row' : '');
+        const rowClick = rowEditable ? '' : ' onclick="openProjectRowModal(' + i + ')"';
+        rowsHtml[i] =
+          '<tr data-row-id="' + escAttr(gridRowDomId(r)) + '" class="' + rowCls + '"' + rowClick + '>' +
+            '<td class="sticky-col-1">' + renderGridIdCell(r, i, rowEditable) + '</td>' +
+            '<td class="sticky-col-2">' + renderGridOrStatic(schema[cm.type], r, v[cm.type], rowEditable, payload, allRows, i, 0, renderTopicTypeBadge(cm.type >= 0 ? v[cm.type] : '')) + '</td>' +
+            '<td class="sticky-col-3">' + renderGridNameCell(schema, cm, r, v, nameStr, subParts, dupBtnHtml, rowEditable, payload, allRows, i) + '</td>' +
+            '<td>' + renderGridOrStatic(schema[cm.owner3d], r, v[cm.owner3d], rowEditable, payload, allRows, i, 2, (r._3d ? '<span class="chip chip-3d">' + escHtml(r._3d) + '</span>' : '<span class="num-zero">—</span>')) + '</td>' +
+            '<td>' + renderGridOrStatic(schema[cm.forum], r, cm.forum >= 0 ? v[cm.forum] : '', rowEditable, payload, allRows, i, 3, (cm.forum >= 0 && v[cm.forum] ? '<span class="chip chip-neutral">' + escHtml(v[cm.forum]) + '</span>' : '<span class="num-zero">—</span>')) + '</td>' +
+            '<td>' + renderGridOrStatic(schema[cm.status], r, cm.status >= 0 ? v[cm.status] : '', rowEditable, payload, allRows, i, 4, renderStatusChip(cm.status >= 0 ? String(v[cm.status] || '') : '')) + '</td>' +
+            '<td class="score-col">' + renderGridScoreCell(schema, cm, r, v, rowEditable, payload, allRows, i) + '</td>' +
+            flowCells +
+            yearCells +
+            '<td class="num-col num-total-col" data-total-cell>' + totalCell + '</td>' +
+          '</tr>';
+      }
+
+      tbody.innerHTML = rowsHtml.join('');
+      tfoot.innerHTML = footerRowHtml(enriched.length, colTotals, actualsTotal, commitmentsTotal, grandTotal);
+
+      updateKpiCards(enriched, allRows.length, colTotals);
+    }
+
+    function recomputeItemAmounts(item, schema, metricMode) {
+      const v = item.row.v;
+      const yearAmounts = {};
+      let rowTotal = 0, rowHasAnyAmount = false;
+      for (let yIdx = 0; yIdx < STATE.years.length; yIdx++) {
+        const yr = STATE.years[yIdx];
+        const res = computeRowYearAmount(v, schema, yr, metricMode);
+        yearAmounts[yr] = res;
+        rowTotal += res.val;
+        if (res.hasAny) rowHasAnyAmount = true;
+      }
+      const flowYear = currentCalendarYear();
+      item.yearAmounts = yearAmounts;
+      item.rowTotal = rowTotal;
+      item.rowHasAnyAmount = rowHasAnyAmount;
+      item.currentActuals = computeRowYearAmount(v, schema, flowYear, 'ACTUALS');
+      item.currentCommitments = computeRowYearAmount(v, schema, flowYear, 'COMMITMENTS');
+    }
+
+    function totalCellHtml(item) {
+      if (!item.rowHasAnyAmount && item.rowTotal === 0) return '<span class="num-zero">—</span>';
+      return '<span class="num-val" style="font-weight:700;">' + formatKiloEuro(item.rowTotal) + '</span>';
+    }
+
+    function footerRowHtml(count, colTotals, actualsTotal, commitmentsTotal, grandTotal) {
+      return '<tr class="totals-row">' +
+        '<td class="sticky-col-1">TOTAL</td><td class="sticky-col-2"></td><td class="sticky-col-3">' + count + ' topic(s)</td><td colspan="4"></td>' +
+        '<td class="num-col"><span class="num-val" style="font-weight:700;">' + formatKiloEuro(actualsTotal) + '</span></td>' +
+        '<td class="num-col"><span class="num-val" style="font-weight:700;">' + formatKiloEuro(commitmentsTotal) + '</span></td>' +
+        STATE.years.map(yr => '<td class="num-col"><span class="num-val" style="font-weight:700;">' + formatKiloEuro(colTotals[yr] || 0) + '</span></td>').join('') +
+        '<td class="num-col"><span class="num-val" style="font-weight:700; color:var(--brand-blue);">' + formatKiloEuro(grandTotal) + '</span></td>' +
+      '</tr>';
+    }
+
+    function gridRowDomId(row) {
+      return row && row._id ? String(row._id) : ('row-' + (row ? row._row : ''));
+    }
+
+    function cssEscape(value) {
+      const text = String(value == null ? '' : value);
+      if (window.CSS && CSS.escape) return CSS.escape(text);
+      return text.replace(/"/g, '\\"');
+    }
+
+    function rowHasFormula(row, col) {
+      return Boolean(col && row && Array.isArray(row._f) && row._f.indexOf(col.idx) !== -1);
+    }
+
+    function gridControlKind(col) {
+      if (!col) return 'text';
+      if (col.is3DigitKey) return 'select';
+      if (col.options && col.options.length && col.type !== 'textarea' && col.type !== 'date' && col.type !== 'checkbox') return 'select';
+      if (col.type === 'number' || col.role === 'SCORE_VAL') return 'number';
+      return 'text';
+    }
+
+    function gridSelectOptions(col, payload, rows, current) {
+      if (col.is3DigitKey) {
+        const all = (payload && payload.distinct3Digits) || [];
+        const user = STATE.user || {};
+        const allowed = (user.isAdmin || (user.allowed3Digits || []).indexOf('ALL') !== -1)
+          ? all.slice()
+          : (user.allowed3Digits || []).slice();
+        const cur = String(current || '').trim();
+        if (cur && allowed.indexOf(cur) === -1) allowed.unshift(cur);
+        return allowed;
+      }
+      const cur = String(current || '').trim();
+      return mergeChoiceLabels(col.options || [], cur ? [cur] : []);
+    }
+
+    function renderGridControl(col, rawValue, payload, rows, gridR, gridC) {
+      const value = rawValue == null ? '' : String(rawValue);
+      const kind = gridControlKind(col);
+      const attrs = ' class="grid-input' + (kind === 'number' ? ' is-num' : '') + '"' +
+        ' data-grid-r="' + gridR + '" data-grid-c="' + gridC + '" data-col-idx="' + col.idx + '"' +
+        ' autocomplete="off" spellcheck="false"';
+      if (kind === 'select') {
+        const options = gridSelectOptions(col, payload, rows, value);
+        const blank = col.is3DigitKey ? '' : '<option value="">—</option>';
+        const opts = options.map(label => {
+          const selected = label === value || label.toLowerCase() === value.trim().toLowerCase();
+          return '<option value="' + escAttr(label) + '"' + (selected ? ' selected' : '') + '>' + escHtml(label) + '</option>';
+        }).join('');
+        return '<select' + attrs + '>' + blank + opts + '</select>';
+      }
+      const mode = kind === 'number' ? ' inputmode="decimal"' : '';
+      return '<input type="text"' + mode + attrs + ' value="' + escAttr(value) + '">';
+    }
+
+    function renderGridOrStatic(col, row, raw, rowEditable, payload, rows, gridR, slot, fallback) {
+      if (!rowEditable || !col || col.isPrimaryKey || col.isSnapshotReadOnly || rowHasFormula(row, col)) return fallback;
+      return renderGridControl(col, raw, payload, rows, gridR, slot);
+    }
+
+    function renderGridIdCell(row, index, rowEditable) {
+      if (!rowEditable) return '<span class="id-badge">' + escHtml(row._id) + '</span>';
+      return '<button type="button" class="id-badge id-open" title="Open the full topic" onclick="event.stopPropagation(); openProjectRowModal(' + index + ')">' + escHtml(row._id) + '</button>';
+    }
+
+    function renderGridNameCell(schema, cm, row, values, nameStr, subParts, dupBtnHtml, rowEditable, payload, rows, gridR) {
+      const col = cm.name >= 0 ? schema[cm.name] : null;
+      const main = renderGridOrStatic(col, row, cm.name >= 0 ? values[cm.name] : '', rowEditable, payload, rows, gridR, 1,
+        '<div class="proj-name-main" title="' + escAttr(nameStr) + '">' + escHtml(nameStr) + '</div>');
+      return '<div style="display:flex; align-items:center; justify-content:space-between; gap:8px;">' +
+        '<div style="min-width:0; flex:1;">' + main +
+          (subParts.length ? '<div class="proj-name-sub">' + escHtml(subParts.join(' • ')) + '</div>' : '') +
+        '</div>' + dupBtnHtml + '</div>';
+    }
+
+    function renderGridScoreCell(schema, cm, row, values, rowEditable, payload, rows, gridR) {
+      const prioCol = cm.scorePrio >= 0 ? schema[cm.scorePrio] : null;
+      const scoreCol = cm.scoreVal >= 0 ? schema[cm.scoreVal] : null;
+      const badge = renderScoreBadge(cm.scorePrio >= 0 ? String(values[cm.scorePrio] || '') : '', cm.scoreVal >= 0 ? values[cm.scoreVal] : '');
+      if (!rowEditable) return badge;
+      const parts = [];
+      if (prioCol && !prioCol.isSnapshotReadOnly && !rowHasFormula(row, prioCol)) {
+        parts.push(renderGridControl(prioCol, values[cm.scorePrio], payload, rows, gridR, 5));
+      }
+      if (scoreCol && !scoreCol.isPrimaryKey && !scoreCol.isSnapshotReadOnly && !rowHasFormula(row, scoreCol)) {
+        parts.push(renderGridControl(scoreCol, values[cm.scoreVal], payload, rows, gridR, 6));
+      }
+      if (!parts.length) return badge;
+      return '<div class="grid-pair">' + parts.join('') + '</div>';
+    }
+
+    function renderMetricEditCell(col, cellObj, row, rowEditable, payload, rows, gridR, slot, flowKey, year, severalColumns) {
+      const editable = Boolean(rowEditable && col && !col.isSnapshotReadOnly && !rowHasFormula(row, col));
+      const title = (severalColumns && rowEditable && !editable) ? ' title="This amount adds several columns. Switch the k€ view to a single metric to type it."' : '';
+      const marker = flowKey ? ' data-flow="' + flowKey + '"' : (year ? ' data-year="' + year + '"' : '');
+      const inner = editable
+        ? renderGridControl(col, row.v[col.idx], payload, rows, gridR, slot)
+        : amountInner(cellObj);
+      return '<td class="num-col"' + marker + title + '>' + inner + '</td>';
+    }
+
+    function renderFlowCell(schema, row, cellObj, metricMode, rowEditable, payload, rows, gridR, slot) {
+      const matches = yearMetricColumns(STATE.finColsByYear, currentCalendarYear(), metricMode);
+      const col = matches.length === 1 ? matches[0] : null;
+      return renderMetricEditCell(col, cellObj, row, rowEditable, payload, rows, gridR, slot, metricMode, '', matches.length > 1);
+    }
+
+    function renderYearEditCell(schema, row, year, cellObj, metricMode, rowEditable, payload, rows, gridR, slot) {
+      const matches = yearMetricColumns(STATE.finColsByYear, year, metricMode);
+      const col = matches.length === 1 ? matches[0] : null;
+      return renderMetricEditCell(col, cellObj, row, rowEditable, payload, rows, gridR, slot, '', year, matches.length > 1);
+    }
+
+    function syncGridEditButton() {
+      const btn = document.getElementById('btnGridEdit');
+      const bar = document.getElementById('gridEditBar');
+      const table = document.getElementById('projectsTable');
+      const payload = STATE.tabCache[STATE.activeTabId];
+      const canTry = Boolean(payload && !payload.isReadOnlyTab && STATE.activeTabId === 'PROJECTS' && canUserHaveCreatePerm());
+      if (!canTry || !isLiveWriteUnlocked()) STATE.gridEdit = false;
+      if (btn) {
+        btn.style.display = canTry ? 'inline-flex' : 'none';
+        btn.disabled = !isLiveWriteUnlocked();
+        btn.classList.toggle('is-on', Boolean(STATE.gridEdit));
+        btn.textContent = STATE.gridEdit ? 'Done' : 'Edit table';
+        btn.title = isLiveWriteUnlocked()
+          ? 'Edit the visible cells. Enter moves down, Tab moves across.'
+          : 'Locked until Master Sheet synchronization completes';
+      }
+      if (bar) bar.style.display = STATE.gridEdit ? 'flex' : 'none';
+      if (table) table.classList.toggle('is-grid-edit', Boolean(STATE.gridEdit));
+    }
+
+    function toggleGridEdit() {
+      const payload = STATE.tabCache[STATE.activeTabId];
+      if (!payload || payload.isReadOnlyTab || STATE.activeTabId !== 'PROJECTS' || !canUserHaveCreatePerm()) return;
+      if (!isLiveWriteUnlocked()) {
+        showToast('Table editing unlocks when Master Sheet verification finishes.', 'info');
+        return;
+      }
+      commitActiveGridInput(false);
+      STATE.gridEdit = !STATE.gridEdit;
+      applyFiltersAndRender();
+    }
+
+    function onTableGridKeyDown(ev) {
+      const el = ev.target;
+      if (!el || !el.classList || !el.classList.contains('grid-input')) return;
+      if (ev.key !== 'Enter' && ev.key !== 'Tab') return;
+      ev.preventDefault();
+      const inputs = Array.from(document.querySelectorAll('#tableBody .grid-input'));
+      const cells = inputs.map(input => ({
+        r: Number(input.getAttribute('data-grid-r')),
+        c: Number(input.getAttribute('data-grid-c')),
+        el: input
+      }));
+      const dRow = ev.key === 'Enter' ? (ev.shiftKey ? -1 : 1) : 0;
+      const dCol = ev.key === 'Tab' ? (ev.shiftKey ? -1 : 1) : 0;
+      const target = findNextGridTarget(cells, Number(el.getAttribute('data-grid-r')), Number(el.getAttribute('data-grid-c')), dRow, dCol);
+      if (target && target.el && target.el !== el) {
+        target.el.focus();
+        if (target.el.tagName === 'INPUT' && target.el.select) target.el.select();
+      } else {
+        commitGridInput(el, true);
+      }
+    }
+
+    function onTableGridFocusOut(ev) {
+      const el = ev.target;
+      if (!el || !el.classList || !el.classList.contains('grid-input')) return;
+      commitGridInput(el, true);
+    }
+
+    function commitActiveGridInput(paint) {
+      const el = document.activeElement;
+      if (el && el.classList && el.classList.contains('grid-input')) commitGridInput(el, paint !== false);
+    }
+
+    function gridPendingKey(rowId, colIdx) {
+      return String(rowId) + '|' + colIdx;
+    }
+
+    function setGridStatus(text) {
+      const el = document.getElementById('gridEditStatus');
+      if (el) el.textContent = text || '';
+    }
+
+    function commitGridInput(el, paint) {
+      if (!el || el.dataset.colIdx == null) return;
+      const payload = STATE.tabCache['PROJECTS'] || STATE.tabCache[STATE.activeTabId];
+      if (!payload) return;
+      const schema = payload.schema || [];
+      const colIdx = Number(el.getAttribute('data-col-idx'));
+      const col = schema[colIdx];
+      if (!col) return;
+      const rowId = el.closest('tr') ? el.closest('tr').getAttribute('data-row-id') : '';
+      const item = (STATE.filteredRows || []).find(entry => gridRowDomId(entry.row) === rowId);
+      if (!item) return;
+      const row = item.row;
+      const previous = row.v[colIdx] == null ? '' : String(row.v[colIdx]);
+      let next = el.value == null ? '' : String(el.value);
+      if (col.role === 'NAME' && !next.trim()) {
+        el.value = previous;
+        showToast('Topic name cannot be empty.', 'error');
+        return;
+      }
+      if (next === previous) return;
+      if (col.is3DigitKey) next = next.trim().toUpperCase();
+      const seq = ++STATE.gridSeq;
+      STATE.gridPending[gridPendingKey(row._id, col.idx)] = { seq: seq, value: next, base: previous };
+      row.v[colIdx] = next;
+      if (col.is3DigitKey) row._3d = next;
+      const cell = el.closest('td');
+      if (cell) cell.classList.add('is-saving');
+      enqueueGridSave(row._id, function () {
+        return saveGridCell(row, col, next, previous, seq);
+      });
+      if (paint !== false) {
+        hideRowIfFilteredOut(row);
+        refreshGridSummary();
+      }
+    }
+
+    function hideRowIfFilteredOut(row) {
+      if (rowPassesFilters(row, readTableFilters(), STATE.colMap)) return;
+      const tr = document.querySelector('#tableBody tr[data-row-id="' + cssEscape(gridRowDomId(row)) + '"]');
+      if (tr && document.activeElement && tr.contains(document.activeElement)) return;
+      STATE.filteredRows = (STATE.filteredRows || []).filter(item => item.row !== row);
+      if (tr) tr.remove();
+    }
+
+    function enqueueGridSave(rowId, task) {
+      if (!STATE.gridQueues) STATE.gridQueues = new Map();
+      const prev = STATE.gridQueues.get(rowId) || Promise.resolve();
+      const next = prev.then(task, task);
+      STATE.gridQueues.set(rowId, next.then(function () {}, function () {}));
+      return next;
+    }
+
+    function gridInputEl(row, colIdx) {
+      const tr = document.querySelector('#tableBody tr[data-row-id="' + cssEscape(gridRowDomId(row)) + '"]');
+      if (!tr) return null;
+      return tr.querySelector('.grid-input[data-col-idx="' + colIdx + '"]');
+    }
+
+    function absorbSavedRow(local, fresh) {
+      const values = fresh.v.slice();
+      const prefix = String(local._id) + '|';
+      Object.keys(STATE.gridPending).forEach(key => {
+        if (key.indexOf(prefix) !== 0) return;
+        const idx = Number(key.slice(prefix.length));
+        values[idx] = STATE.gridPending[key].value;
+      });
+      local.v = values;
+      local._row = fresh._row;
+      local._f = fresh._f;
+      local._id = fresh._id;
+      const ownerIdx = STATE.colMap.owner3d;
+      const pendingOwner = ownerIdx >= 0 ? STATE.gridPending[gridPendingKey(local._id, ownerIdx)] : null;
+      local._3d = pendingOwner ? String(pendingOwner.value || '').trim().toUpperCase() : fresh._3d;
+    }
+
+    async function saveGridCell(row, col, next, base, seq) {
+      const payload = STATE.tabCache['PROJECTS'];
+      if (!payload) return;
+      STATE.gridInflight += 1;
+      setGridStatus('Saving…');
+      const valuesByKey = {};
+      const baseValuesByKey = {};
+      valuesByKey[col.key] = next;
+      baseValuesByKey[col.key] = base;
+      try {
+        const res = await callServer('apiSaveProject', {
+          mode: 'UPDATE',
+          projectId: row._id,
+          rowHint: row._row,
+          expectedHeaderSig: payload.headerSig || '',
+          valuesByKey: valuesByKey,
+          baseValuesByKey: baseValuesByKey
+        });
+        if (res.headerSig) payload.headerSig = res.headerSig;
+        const key = gridPendingKey(row._id, col.idx);
+        if (STATE.gridPending[key] && STATE.gridPending[key].seq === seq) delete STATE.gridPending[key];
+        if (res.projectRow) absorbSavedRow(row, res.projectRow);
+        if (res.projectRow && res.projectRow._3d && payload.distinct3Digits && payload.distinct3Digits.indexOf(res.projectRow._3d) === -1) {
+          payload.distinct3Digits.push(res.projectRow._3d);
+          payload.distinct3Digits.sort();
+        }
+        refreshGridSummary();
+      } catch (err) {
+        const msg = err.message || String(err);
+        const key = gridPendingKey(row._id, col.idx);
+        const pending = STATE.gridPending[key];
+        if (!pending || pending.seq === seq) {
+          delete STATE.gridPending[key];
+          const input = gridInputEl(row, col.idx);
+          const keepTyping = input && document.activeElement === input && input.value !== String(next);
+          row.v[col.idx] = base;
+          if (col.is3DigitKey) row._3d = String(base || '').trim().toUpperCase();
+          if (input && !keepTyping) input.value = base == null ? '' : String(base);
+          refreshGridSummary();
+        }
+        if (msg.indexOf('columns were modified') !== -1) {
+          STATE.isLiveSynced = false;
+          STATE.liveSyncError = 'Master Sheet columns changed — click Refresh';
+          STATE.gridEdit = false;
+          renderContextBanner(payload);
+          applyFiltersAndRender();
+        }
+        showToast(msg, 'error', 7000);
+      } finally {
+        STATE.gridInflight = Math.max(0, STATE.gridInflight - 1);
+        setGridStatus(STATE.gridInflight ? 'Saving…' : 'Saved');
+        const input = gridInputEl(row, col.idx);
+        const cell = input && input.closest('td');
+        if (cell) cell.classList.remove('is-saving');
+      }
+    }
+
+    function refreshGridSummary() {
+      const payload = STATE.tabCache[STATE.activeTabId];
+      if (!payload) return;
+      const schema = payload.schema || [];
+      const metricMode = document.getElementById('metricSelect').value;
+      const enriched = STATE.filteredRows || [];
+      const colTotals = {};
+      STATE.years.forEach(y => { colTotals[y] = 0; });
+      let grandTotal = 0, actualsTotal = 0, commitmentsTotal = 0;
+      for (let i = 0; i < enriched.length; i++) {
+        const item = enriched[i];
+        recomputeItemAmounts(item, schema, metricMode);
+        STATE.years.forEach(yr => { colTotals[yr] += item.yearAmounts[yr].val; });
+        grandTotal += item.rowTotal;
+        actualsTotal += item.currentActuals.val;
+        commitmentsTotal += item.currentCommitments.val;
+        const tr = document.querySelector('#tableBody tr[data-row-id="' + cssEscape(gridRowDomId(item.row)) + '"]');
+        if (!tr) continue;
+        const totalTd = tr.querySelector('[data-total-cell]');
+        if (totalTd) totalTd.innerHTML = totalCellHtml(item);
+        paintReadonlyAmount(tr, 'ACTUALS', item.currentActuals);
+        paintReadonlyAmount(tr, 'COMMITMENTS', item.currentCommitments);
+        STATE.years.forEach(yr => {
+          const td = tr.querySelector('[data-year="' + yr + '"]');
+          if (td && !td.querySelector('.grid-input')) td.innerHTML = amountInner(item.yearAmounts[yr]);
+        });
+      }
+      const tfoot = document.getElementById('tableFoot');
+      const emptyEl = document.getElementById('emptyState');
+      if (!enriched.length) {
+        if (tfoot) tfoot.innerHTML = '';
+        if (emptyEl) emptyEl.style.display = 'block';
+      } else if (tfoot) {
+        tfoot.innerHTML = footerRowHtml(enriched.length, colTotals, actualsTotal, commitmentsTotal, grandTotal);
+        if (emptyEl) emptyEl.style.display = 'none';
+      }
+      updateKpiCards(enriched, (payload.rows || []).length, colTotals);
+    }
+
+    function paintReadonlyAmount(tr, flowKey, cellObj) {
+      const td = tr.querySelector('[data-flow="' + flowKey + '"]');
+      if (td && !td.querySelector('.grid-input')) td.innerHTML = amountInner(cellObj);
+    }
+
+    function updateKpiCards(enriched, totalAllCount, colTotals) {
+      const payload = STATE.tabCache[STATE.activeTabId], cm = STATE.colMap;
+      document.getElementById('kpiCount').textContent = enriched.length.toLocaleString('en-GB');
+      document.getElementById('kpiCountSub').textContent = !payload.isReadOnlyTab
+        ? ('Out of ' + totalAllCount + ' • ' + enriched.filter(x => canUserEdit3d(x.row._3d)).length + ' editable by you')
+        : ('Out of ' + totalAllCount + ' in this frozen archive');
+
+      const refYear = STATE.years.includes(2027) ? 2027 : STATE.years[0];
+      const ms = document.getElementById('metricSelect');
+      document.getElementById('kpiY1Label').textContent = 'Year ' + refYear + ' (k€)';
+      document.getElementById('kpiY1Value').textContent = formatKiloEuro(colTotals[refYear] || 0) + ' k€';
+      document.getElementById('kpiY1Sub').textContent = ms.options[ms.selectedIndex].text.replace('k€ View: ', '');
+
+      let opSum = 0;
+      [2028, 2029, 2030, 2031, 2032].forEach(y => { opSum += (colTotals[y] || 0); });
+      document.getElementById('kpiOpRangeValue').textContent = formatKiloEuro(opSum) + ' k€';
+
+      let valCnt = 0, prioCnt = 0;
+      enriched.forEach(it => {
+        const st = cm.status >= 0 ? String(it.row.v[cm.status] || '').toLowerCase() : '';
+        const pr = cm.scorePrio >= 0 ? String(it.row.v[cm.scorePrio] || '').toLowerCase() : '';
+        if (st.indexOf('valid') !== -1) valCnt++;
+        if (pr.indexOf('1 ') === 0 || pr.indexOf('2 ') === 0 || pr.indexOf('absolute') !== -1 || pr.indexOf('high') !== -1) prioCnt++;
+      });
+      document.getElementById('kpiValidatedValue').textContent = valCnt.toLocaleString('en-GB');
+      document.getElementById('kpiPrioritySub').textContent = prioCnt + ' in Absolute / High Priority';
+    }
+
+    function svgTopicProjectIcon() {
+      return '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M4.5 16.5c-1.5 1.26-2 5-2 5s3.74-.5 5-2c.71-.84.7-2.13-.09-2.91a2.18 2.18 0 0 0-2.91-.09z"></path><path d="m12 15-3-3a22 22 0 0 1 2-3.95A12.88 12.88 0 0 1 22 2c0 2.72-.78 7.5-6 11a22.35 22.35 0 0 1-4 2z"></path><path d="M9 12H4s.55-3.03 2-4c1.62-1.08 5 0 5 0"></path><path d="M12 15v5s3.03-.55 4-2c1.08-1.62 0-5 0-5"></path></svg>';
+    }
+
+    function svgTopicOpsIcon() {
+      return '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"></circle><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"></path></svg>';
+    }
+
+    function svgTopicGenericIcon() {
+      return '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><polygon points="12 2 2 7 12 12 22 7 12 2"></polygon><polyline points="2 17 12 22 22 17"></polyline><polyline points="2 12 12 17 22 12"></polyline></svg>';
+    }
+
+    function getTopicTypeVisual(rawVal) {
+      const label = String(rawVal || '').trim();
+      if (!label || label === '-') return null;
+      const norm = label.toLowerCase();
+      if (norm === 'project' || norm.startsWith('proj')) {
+        return { label, chipClass: 'chip-type-project', icoClass: 'type-ico-project', iconSvg: svgTopicProjectIcon() };
+      }
+      if (norm === 'operational' || norm === 'operationnal' || norm.startsWith('oper')) {
+        return { label, chipClass: 'chip-type-ops', icoClass: 'type-ico-ops', iconSvg: svgTopicOpsIcon() };
+      }
+      let h = 0;
+      for (let i = 0; i < norm.length; i++) h = ((h << 5) - h + norm.charCodeAt(i)) | 0;
+      const idx = (Math.abs(h) % 4) + 1;
+      return { label, chipClass: 'chip-type-alt-' + idx, icoClass: 'type-ico-alt-' + idx, iconSvg: svgTopicGenericIcon() };
+    }
+
+    function renderTopicTypeBadge(rawVal) {
+      const vis = getTopicTypeVisual(rawVal);
+      if (!vis) return '<span class="num-zero">—</span>';
+      return '<span class="chip chip-type chip-type-mark ' + vis.chipClass + '" title="' + escAttr(vis.label) + '" aria-label="' + escAttr(vis.label) + '">' + vis.iconSvg + '</span>';
+    }
+
+    function renderStatusChip(str) {
+      if (!str) return '<span class="num-zero">—</span>';
+      const s = str.toLowerCase();
+      let cls = 'chip-neutral';
+      if (s.indexOf('valid') !== -1) cls = 'chip-green';
+      else if (s.indexOf('cancel') !== -1 || s.indexOf('not prio') !== -1) cls = 'chip-red';
+      else if (s.indexOf('arbitr') !== -1 || s.indexOf('check') !== -1 || s.indexOf('tbc') !== -1) cls = 'chip-amber';
+      return '<span class="chip ' + cls + '">' + escHtml(str) + '</span>';
+    }
+
+    function amountInner(cellObj) {
+      if (!cellObj || !cellObj.hasAny || cellObj.val === 0) {
+        return '<span class="num-zero">' + (cellObj && cellObj.hasAny ? '0' : '—') + '</span>';
+      }
+      return '<span class="num-val">' + formatKiloEuro(cellObj.val) + '</span>';
+    }
+
+    function renderAmountCell(cellObj) {
+      return '<td class="num-col">' + amountInner(cellObj) + '</td>';
+    }
+
+    function renderScoreBadge(prioStr, scoreNum) {
+      const hasScore = scoreNum !== '' && scoreNum !== null && scoreNum !== undefined;
+      if (!prioStr && !hasScore) return '<span class="num-zero">—</span>';
+      const p = String(prioStr || '').trim().toLowerCase();
+      let cls = 'chip-neutral';
+      if (p.indexOf('absolute') !== -1 || p === '1' || p.indexOf('1 ') === 0 || p.indexOf('1-') === 0) cls = 'chip-red';
+      else if (p.indexOf('high') !== -1 || p === '2' || p.indexOf('2 ') === 0 || p.indexOf('2-') === 0) cls = 'chip-green';
+      else if (p.indexOf('medium') !== -1 || p === '3' || p.indexOf('3 ') === 0 || p.indexOf('3-') === 0) cls = 'chip-amber';
+      const title = escAttr([prioStr, hasScore ? (scoreNum + '/100') : ''].filter(Boolean).join(' · '));
+      const scoreText = hasScore ? escHtml(String(scoreNum) + '/100') : '';
+      return '<span class="chip chip-score ' + cls + '" title="' + title + '">' + scoreText + '</span>';
+    }
+
+    // =========================================================================
+    // 4. PROJECT OVERLAY: SYNC WRITE-GATE, DIFF TRACKING & ROW-LEVEL FORMULAS
+    // =========================================================================
+    function isColFormulaForModal(col, mode, projectRow) {
+      if (mode === 'CREATE') {
+        if (col.is3DigitKey) return false;
+        return Boolean(col.isTemplateFormula);
+      }
+      if (projectRow && Array.isArray(projectRow._f)) return projectRow._f.includes(col.idx);
+      return false;
+    }
+
+    function openCreateProjectModal() {
+      if (!isLiveWriteUnlocked()) {
+        showToast('Please wait until Master Sheet synchronization completes before creating a topic.', 'info');
+        return;
+      }
+      if (!canUserCreateProject()) {
+        showToast('Insufficient permissions to create topics in this scope.', 'error');
+        return;
+      }
+      const payload = STATE.tabCache['PROJECTS'] || {};
+      STATE.modal = {
+        isOpen: true,
+        mode: 'CREATE',
+        projectRow: null,
+        sourceRow: null,
+        canEdit: true,
+        isDirty: false,
+        dirtyKeys: new Set(),
+        baseValuesByKey: {},
+        openedHeaderSig: payload.headerSig || '',
+        selectedCatId: 'ALL'
+      };
+      buildAndOpenProjectModal();
+    }
+
+    function duplicateProjectFromRow(filteredIndex) {
+      if (!isLiveWriteUnlocked()) {
+        showToast('Please wait until Master Sheet synchronization completes before duplicating.', 'info');
+        return;
+      }
+      if (!canUserCreateProject()) {
+        showToast('Insufficient permissions to create topics in this scope.', 'error');
+        return;
+      }
+      const item = STATE.filteredRows[filteredIndex];
+      if (!item) return;
+      const payload = STATE.tabCache['PROJECTS'] || {};
+
+      STATE.modal = {
+        isOpen: true,
+        mode: 'CREATE',
+        projectRow: null,
+        sourceRow: item.row,
+        canEdit: true,
+        isDirty: true,
+        dirtyKeys: new Set(),
+        baseValuesByKey: {},
+        openedHeaderSig: payload.headerSig || '',
+        selectedCatId: 'ALL'
+      };
+      buildAndOpenProjectModal();
+    }
+
+    function duplicateFromCurrentModal() {
+      if (!STATE.modal.projectRow) return;
+      if (!isLiveWriteUnlocked()) {
+        showToast('Please wait until Master Sheet synchronization completes before duplicating.', 'info');
+        return;
+      }
+      if (!canUserCreateProject()) {
+        showToast('Insufficient permissions to create topics in this scope.', 'error');
+        return;
+      }
+      const src = STATE.modal.projectRow;
+      const payload = STATE.tabCache['PROJECTS'] || {};
+
+      STATE.modal = {
+        isOpen: true,
+        mode: 'CREATE',
+        projectRow: null,
+        sourceRow: src,
+        canEdit: true,
+        isDirty: true,
+        dirtyKeys: new Set(),
+        baseValuesByKey: {},
+        openedHeaderSig: payload.headerSig || '',
+        selectedCatId: 'ALL'
+      };
+      buildAndOpenProjectModal();
+      showToast('Pre-filled copy ready to be created.', 'info');
+    }
+
+    function openProjectRowModal(filteredIndex) {
+      const item = STATE.filteredRows[filteredIndex];
+      if (!item) return;
+      const payload = STATE.tabCache[STATE.activeTabId];
+      const canEdit = !payload.isReadOnlyTab && isLiveWriteUnlocked() && canUserEdit3d(item.row._3d);
+      STATE.modal = {
+        isOpen: true,
+        mode: canEdit ? 'UPDATE' : 'VIEW',
+        projectRow: item.row,
+        sourceRow: null,
+        canEdit,
+        isDirty: false,
+        dirtyKeys: new Set(),
+        baseValuesByKey: {},
+        openedHeaderSig: payload.headerSig || '',
+        selectedCatId: 'ALL'
+      };
+      buildAndOpenProjectModal();
+    }
+
+    function buildAndOpenProjectModal(preserveViewState) {
+      const payload = STATE.tabCache[STATE.activeTabId];
+      const schema = payload.schema || [];
+      const categories = payload.categories || [];
+      const { mode, projectRow, sourceRow, canEdit } = STATE.modal;
+      const cm = STATE.colMap;
+
+      if (preserveViewState) {
+        STATE.modal.selectedCatId = preserveViewState.selectedCatId || 'ALL';
+        document.getElementById('pmFieldSearch').value = preserveViewState.searchVal || '';
+      } else {
+        document.getElementById('pmFieldSearch').value = '';
+      }
+
+      const activeCatId = STATE.modal.selectedCatId || 'ALL';
+      const idBadge = document.getElementById('pmIdBadge');
+      const titleEl = document.getElementById('pmTitle');
+      const metaEl = document.getElementById('pmMetaChips');
+      const saveBtn = document.getElementById('btnSaveProject');
+      const dupModalBtn = document.getElementById('btnDuplicateInModal');
+      const hintEl = document.getElementById('pmFooterHint');
+
+      if (mode === 'CREATE') {
+        idBadge.textContent = 'NEW (Auto ES-XXXX)';
+        dupModalBtn.style.display = 'none';
+        saveBtn.style.display = 'inline-flex';
+
+        if (sourceRow) {
+          const origName = String((cm.name >= 0 ? sourceRow.v[cm.name] : '') || sourceRow._id).trim();
+          titleEl.textContent = 'Copy of ' + origName;
+          metaEl.innerHTML =
+            '<span class="chip chip-green">Duplication Mode</span>' +
+            '<span class="chip chip-3d">Source: ' + escHtml(sourceRow._id) + '</span>';
+          saveBtn.textContent = 'Create Duplicated Topic';
+          hintEl.textContent = 'All data from ' + sourceRow._id + ' is pre-filled • A new ES-XXXX ID will be assigned.';
+        } else {
+          titleEl.textContent = 'Create a New Topic';
+          metaEl.innerHTML = '<span class="chip chip-green">Creation Mode</span>';
+          saveBtn.textContent = 'Create Topic';
+          hintEl.textContent = 'The ES-XXXX ID and scoring formulas will be generated automatically.';
+        }
+      } else {
+        idBadge.textContent = projectRow._id;
+        titleEl.textContent = String((cm.name >= 0 ? projectRow.v[cm.name] : '') || projectRow._id);
+
+        const showDupInModal = !payload.isReadOnlyTab && canUserHaveCreatePerm();
+        dupModalBtn.style.display = showDupInModal ? 'inline-flex' : 'none';
+        dupModalBtn.disabled = !isLiveWriteUnlocked();
+        dupModalBtn.title = isLiveWriteUnlocked()
+          ? 'Duplicate this topic'
+          : 'Locked until Master Sheet synchronization completes';
+
+        const chips = [];
+        if (projectRow._3d) chips.push('<span class="chip chip-3d">3Digit: ' + escHtml(projectRow._3d) + '</span>');
+
+        if (canEdit) {
+          chips.push('<span class="chip chip-green">Edit Mode Enabled</span>');
+          saveBtn.style.display = 'inline-flex';
+          saveBtn.textContent = 'Save Changes';
+          hintEl.textContent = 'Google Sheets Row #' + projectRow._row + ' • Surgical write & conflict guard active.';
+        } else {
+          let reason = 'Outside your 3Digit scope — Read-only';
+          if (payload.isReadOnlyTab) {
+            reason = 'Frozen archive (' + payload.tabId + ') — Read-only';
+          } else if (STATE.isSyncingLive) {
+            reason = 'Synchronizing with Master Sheet… — Read-only until verified';
+          } else if (!STATE.isLiveSynced) {
+            reason = 'Master Sheet not verified — Click Refresh to unlock editing';
+          }
+          chips.push('<span class="chip chip-amber">' + escHtml(reason) + '</span>');
+          saveBtn.style.display = 'none';
+          hintEl.textContent = STATE.isSyncingLive
+            ? 'Fields unlock automatically once Master Sheet verification completes…'
+            : 'View-only mode.';
+        }
+        metaEl.innerHTML = chips.join('');
+      }
+
+      const catListEl = document.getElementById('pmCatList');
+      const allBtn =
+        '<button type="button" class="pm-cat-btn' + (activeCatId === 'ALL' ? ' is-active' : '') + '" data-cat-id="ALL" onclick="selectModalCategory(\'ALL\')">' +
+          '<span>★ All Sections</span><span class="pm-cat-count">' + schema.length + '</span>' +
+        '</button>';
+
+      const catBtns = categories.map(cat => {
+        const cnt = cat.subGroups.reduce((acc, sg) => acc + sg.colIndices.length, 0);
+        return (
+          '<button type="button" class="pm-cat-btn' + (activeCatId === cat.id ? ' is-active' : '') + '" data-cat-id="' + escAttr(cat.id) + '" onclick="selectModalCategory(\'' + escAttr(cat.id) + '\')">' +
+            '<span style="overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">' + escHtml(cat.title) + '</span>' +
+            '<span class="pm-cat-count">' + cnt + '</span>' +
+          '</button>'
+        );
+      }).join('');
+      catListEl.innerHTML = allBtn + catBtns;
+
+      const contentEl = document.getElementById('pmContent');
+      contentEl.innerHTML = categories.map(cat => {
+        const subBlocksHtml = cat.subGroups.map(sg => {
+          const yearLabel = yearSubcategoryLabel(sg.title);
+          const fieldsHtml = sg.colIndices.map(colIdx =>
+            renderModalFieldShell(schema[colIdx], canEdit, mode, projectRow, payload.distinct3Digits)
+          ).join('');
+          const title = yearLabel || sg.title;
+          return (
+            '<div class="subcat-block">' +
+              (title ? '<div class="subcat-title">' + escHtml(title) + '</div>' : '') +
+              '<div class="fields-grid' + (yearLabel ? ' is-year-line' : '') + '">' + fieldsHtml + '</div>' +
+            '</div>'
+          );
+        }).join('');
+
+        return (
+          '<section class="cat-section" data-sec-cat="' + escAttr(cat.id) + '">' +
+            '<div class="cat-section-header"><div class="cat-section-title">' + escHtml(cat.title) + '</div></div>' +
+            subBlocksHtml +
+          '</section>'
+        );
+      }).join('');
+
+      populateModalFieldValues(schema, projectRow, mode);
+      applyModalFilterView();
+      contentEl.scrollTop = preserveViewState ? (preserveViewState.scrollTop || 0) : 0;
+      document.getElementById('projectOverlay').classList.add('is-open');
+    }
+
+    function yearSubcategoryLabel(title) {
+      const compact = String(title || '').replace(/[\s\u00A0\u202F\u2009\u2007]/g, '');
+      return /^(19|20)\d{2}$/.test(compact) ? compact : '';
+    }
+
+    function renderModalFieldShell(col, canEditModal, mode, projectRow, distinct3Digits) {
+      const hasFormula = isColFormulaForModal(col, mode, projectRow);
+      const fieldDisabled = !canEditModal || col.isSnapshotReadOnly || col.isPrimaryKey || hasFormula;
+      const disAttr = fieldDisabled ? ' disabled' : '';
+      const spanClass = col.type === 'textarea' ? ' span-full' : '';
+
+      let badgeRight = '<span class="col-ref-tag">' + escHtml(col.colLetter) + '</span>';
+      if (hasFormula) badgeRight = '<span class="formula-tag">fx Sheet Formula</span> ' + badgeRight;
+      else if (col.isPrimaryKey) badgeRight = '<span class="formula-tag">Key ID</span> ' + badgeRight;
+
+      let controlHtml = '';
+      const idAttr = 'id="f_col_' + col.idx + '" data-col-idx="' + col.idx + '"';
+
+      if (col.is3DigitKey && !fieldDisabled) {
+        const allowedList = (STATE.user.isAdmin || STATE.user.allowed3Digits.includes('ALL'))
+          ? (distinct3Digits || [])
+          : STATE.user.allowed3Digits;
+        const opts = ['<option value="">— Select 3Digit —</option>']
+          .concat(allowedList.map(d => '<option value="' + escAttr(d) + '">' + escHtml(d) + '</option>'));
+        controlHtml = '<select ' + idAttr + ' class="f-control">' + opts.join('') + '</select>';
+      } else if (col.type === 'select' && col.options && col.options.length > 0) {
+        const opts = ['<option value="">—</option>'].concat(col.options.map(o => '<option value="' + escAttr(o) + '">' + escHtml(o) + '</option>'));
+        controlHtml = '<select ' + idAttr + ' class="f-control"' + disAttr + '>' + opts.join('') + '</select>';
+      } else if (col.type === 'textarea') {
+        controlHtml = '<textarea ' + idAttr + ' class="f-control" rows="3"' + disAttr + '></textarea>';
+      } else if (col.type === 'number') {
+        controlHtml = '<input type="number" step="any" ' + idAttr + ' class="f-control is-num"' + disAttr + '>';
+      } else if (col.type === 'date') {
+        controlHtml = '<input type="date" ' + idAttr + ' class="f-control"' + disAttr + '>';
+      } else if (col.type === 'checkbox') {
+        controlHtml = '<label style="display:inline-flex; align-items:center; gap:8px; height:38px; cursor:pointer;"><input type="checkbox" ' + idAttr + disAttr + ' style="width:16px; height:16px;"><span>Enabled / Yes</span></label>';
+      } else if (col.type === 'url') {
+        controlHtml = '<div style="display:flex; gap:6px; align-items:center;"><input type="text" ' + idAttr + ' class="f-control" placeholder="https:// or reference…"' + disAttr + '><a id="f_link_' + col.idx + '" href="#" target="_blank" rel="noopener" class="btn btn-tonal btn-sm" style="display:none; flex-shrink:0;">↗</a></div>';
+      } else {
+        controlHtml = '<input type="text" ' + idAttr + ' class="f-control"' + disAttr + '>';
+      }
+
+      return (
+        '<div class="field-item' + spanClass + '" data-field-search="' + escAttr((col.label + ' ' + col.catL1 + ' ' + col.catL2 + ' ' + col.colLetter).toLowerCase()) + '">' +
+          '<div class="field-label-row"><label class="field-label" for="f_col_' + col.idx + '">' + escHtml(col.label) + '</label><span style="white-space:nowrap;">' + badgeRight + '</span></div>' +
+          controlHtml +
+        '</div>'
+      );
+    }
+
+    function populateModalFieldValues(schema, projectRow, mode) {
+      const sourceRow = STATE.modal.sourceRow || null;
+      STATE.modal.dirtyKeys = new Set();
+      STATE.modal.baseValuesByKey = {};
+
+      for (let i = 0; i < schema.length; i++) {
+        const col = schema[i];
+        const el = document.getElementById('f_col_' + col.idx);
+        if (!el) continue;
+
+        let val = '';
+        if (mode === 'CREATE') {
+          if (col.isPrimaryKey) {
+            val = '(Auto ES-XXXX)';
+          } else if (sourceRow) {
+            if (col.idx === STATE.colMap.name) {
+              const origName = String(sourceRow.v[col.idx] || '').trim();
+              val = 'Copy of ' + origName;
+            } else if (col.is3DigitKey) {
+              const src3d = String(sourceRow.v[col.idx] || '').trim().toUpperCase();
+              if (canUserEdit3d(src3d)) {
+                val = src3d;
+              } else if (STATE.user && !STATE.user.isAdmin && STATE.user.allowed3Digits.length === 1) {
+                val = STATE.user.allowed3Digits[0];
+              } else {
+                val = '';
+              }
+            } else if (/^dpt owner$/i.test(col.label) && !canUserEdit3d(sourceRow._3d)) {
+              val = '';
+            } else {
+              val = sourceRow.v[col.idx];
+            }
+          } else if (col.is3DigitKey && STATE.user && !STATE.user.isAdmin && STATE.user.allowed3Digits.length === 1) {
+            val = STATE.user.allowed3Digits[0];
+          }
+        } else if (projectRow) {
+          val = projectRow.v[col.idx];
+          STATE.modal.baseValuesByKey[col.key] = val == null ? '' : String(val);
+        }
+
+        if (col.type === 'checkbox') {
+          el.checked = Boolean(val === true || val === 'true' || String(val).toLowerCase() === 'yes');
+        } else if (el.tagName === 'SELECT') {
+          const strVal = val == null ? '' : String(val);
+          if (strVal !== '' && ![...el.options].some(o => o.value === strVal)) {
+            const opt = document.createElement('option');
+            opt.value = strVal; opt.textContent = strVal;
+            el.appendChild(opt);
+          }
+          el.value = strVal;
+        } else if (col.type === 'date' && val && !/^\d{4}-\d{2}-\d{2}$/.test(String(val))) {
+          el.type = 'text';
+          el.value = String(val);
+        } else {
+          el.value = val == null ? '' : String(val);
+        }
+
+        if (col.type === 'url') {
+          const linkBtn = document.getElementById('f_link_' + col.idx);
+          const syncLink = () => {
+            const vUrl = (el.value || '').trim();
+            if (linkBtn && /^https?:\/\//i.test(vUrl)) { linkBtn.href = vUrl; linkBtn.style.display = 'inline-flex'; }
+            else if (linkBtn) linkBtn.style.display = 'none';
+          };
+          syncLink();
+          el.addEventListener('input', syncLink);
+        }
+
+        const initialDomVal = col.type === 'checkbox' ? el.checked : el.value;
+        const onFieldMutate = () => {
+          const curDomVal = col.type === 'checkbox' ? el.checked : el.value;
+          if (curDomVal !== initialDomVal) STATE.modal.dirtyKeys.add(col.key);
+          else STATE.modal.dirtyKeys.delete(col.key);
+
+          STATE.modal.isDirty = mode === 'CREATE'
+            ? (Boolean(sourceRow) || STATE.modal.dirtyKeys.size > 0)
+            : (STATE.modal.dirtyKeys.size > 0);
+        };
+        el.addEventListener('input', onFieldMutate);
+        el.addEventListener('change', onFieldMutate);
+      }
+    }
+
+    function selectModalCategory(catId) {
+      STATE.modal.selectedCatId = catId;
+      document.querySelectorAll('#pmCatList .pm-cat-btn').forEach(btn => {
+        btn.classList.toggle('is-active', btn.getAttribute('data-cat-id') === catId);
+      });
+      applyModalFilterView();
+      document.getElementById('pmContent').scrollTop = 0;
+    }
+
+    function applyModalFilterView() {
+      const q = document.getElementById('pmFieldSearch').value.trim().toLowerCase();
+      const selectedCat = STATE.modal.selectedCatId || 'ALL';
+      const sections = document.querySelectorAll('#pmContent .cat-section');
+
+      sections.forEach(sec => {
+        const secCatId = sec.getAttribute('data-sec-cat');
+        if (!q && selectedCat !== 'ALL' && secCatId !== selectedCat) {
+          sec.style.display = 'none';
+          return;
+        }
+
+        let visibleInSec = 0;
+        sec.querySelectorAll('.subcat-block').forEach(sub => {
+          let visibleInSub = 0;
+          sub.querySelectorAll('.field-item').forEach(item => {
+            const hay = item.getAttribute('data-field-search') || '';
+            const match = !q || hay.indexOf(q) !== -1;
+            item.style.display = match ? '' : 'none';
+            if (match) visibleInSub++;
+          });
+          sub.style.display = visibleInSub > 0 ? '' : 'none';
+          visibleInSec += visibleInSub;
+        });
+        sec.style.display = visibleInSec > 0 ? 'block' : 'none';
+      });
+    }
+
+    function onProjectBackdropClick(e) {
+      if (e.target.id === 'projectOverlay') closeProjectOverlay();
+    }
+
+    function closeProjectOverlay(force) {
+      if (!force && STATE.modal.canEdit && STATE.modal.isDirty) {
+        if (!confirm('Unsaved changes: close anyway?')) return;
+      }
+      STATE.modal.isOpen = false;
+      STATE.modal.isDirty = false;
+      STATE.modal.dirtyKeys = new Set();
+      document.getElementById('projectOverlay').classList.remove('is-open');
+    }
+
+    async function submitProjectForm() {
+      if (!STATE.modal.canEdit) return;
+      if (!isLiveWriteUnlocked()) {
+        showToast('Editing is locked until Master Sheet synchronization completes.', 'error');
+        return;
+      }
+
+      const payload = STATE.tabCache['PROJECTS'];
+      const schema = payload.schema || [];
+      const { mode, projectRow } = STATE.modal;
+      const valuesByKey = {};
+      const baseValuesByKey = {};
+
+      if (mode === 'CREATE') {
+        for (let i = 0; i < schema.length; i++) {
+          const col = schema[i];
+          if (col.isPrimaryKey || isColFormulaForModal(col, mode, projectRow)) continue;
+          const el = document.getElementById('f_col_' + col.idx);
+          if (!el || el.disabled) continue;
+          valuesByKey[col.key] = col.type === 'checkbox' ? el.checked : el.value;
+        }
+
+        const nameCol = schema.find(c => c.role === 'NAME');
+        const typeCol = schema.find(c => c.role === 'TOPIC_TYPE');
+        const owner3dCol = schema.find(c => c.is3DigitKey);
+        const dptOwnerCol = schema.find(c => c.role === 'DPT_OWNER');
+
+        if (nameCol && !String(valuesByKey[nameCol.key] || '').trim()) {
+          document.getElementById('pmFieldSearch').value = '';
+          selectModalCategory('ALL');
+          const elName = document.getElementById('f_col_' + nameCol.idx);
+          if (elName) { elName.scrollIntoView({ behavior: 'smooth', block: 'center' }); elName.focus(); }
+          showToast('Please enter the topic name ("' + nameCol.label + '").', 'error');
+          return;
+        }
+
+        if (typeCol) {
+          const elType = document.getElementById('f_col_' + typeCol.idx);
+          if (elType && !elType.disabled && !String(elType.value || '').trim()) {
+            document.getElementById('pmFieldSearch').value = '';
+            selectModalCategory('ALL');
+            elType.scrollIntoView({ behavior: 'smooth', block: 'center' });
+            elType.focus();
+            showToast('Please select the "' + typeCol.label + '".', 'error');
+            return;
+          }
+        }
+
+        const val3d = owner3dCol ? String(valuesByKey[owner3dCol.key] || '').trim() : '';
+        const valDpt = dptOwnerCol ? String(valuesByKey[dptOwnerCol.key] || '').trim().toUpperCase() : '';
+        if (owner3dCol && !val3d && !/^ES[A-Z]/.test(valDpt)) {
+          document.getElementById('pmFieldSearch').value = '';
+          selectModalCategory('ALL');
+          const el3d = document.getElementById('f_col_' + owner3dCol.idx);
+          if (el3d) { el3d.scrollIntoView({ behavior: 'smooth', block: 'center' }); el3d.focus(); }
+          showToast('Please select the "' + owner3dCol.label + '" (3Digit) department.', 'error');
+          return;
+        }
+      } else {
+        // UPDATE mode: transmit strictly the fields touched by the user + their baseline values
+        if (!STATE.modal.dirtyKeys || STATE.modal.dirtyKeys.size === 0) {
+          closeProjectOverlay(true);
+          showToast('No changes modified.', 'info');
+          return;
+        }
+
+        const nameCol = schema.find(c => c.role === 'NAME');
+        for (let i = 0; i < schema.length; i++) {
+          const col = schema[i];
+          if (!STATE.modal.dirtyKeys.has(col.key)) continue;
+          if (col.isPrimaryKey || isColFormulaForModal(col, mode, projectRow)) continue;
+          const el = document.getElementById('f_col_' + col.idx);
+          if (!el || el.disabled) continue;
+
+          const curVal = col.type === 'checkbox' ? el.checked : el.value;
+          if (nameCol && col.idx === nameCol.idx && !String(curVal || '').trim()) {
+            el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+            el.focus();
+            showToast('Field "' + nameCol.label + '" cannot be empty.', 'error');
+            return;
+          }
+
+          valuesByKey[col.key] = curVal;
+          baseValuesByKey[col.key] = STATE.modal.baseValuesByKey[col.key] != null
+            ? STATE.modal.baseValuesByKey[col.key]
+            : '';
+        }
+      }
+
+      setBusy(true, 'Saving to Google Sheets…', 'Verifying column alignment & applying surgical update');
+      try {
+        const res = await callServer('apiSaveProject', {
+          mode,
+          projectId: projectRow ? projectRow._id : '',
+          rowHint: projectRow ? projectRow._row : null,
+          expectedHeaderSig: STATE.modal.openedHeaderSig || payload.headerSig || '',
+          valuesByKey,
+          baseValuesByKey: mode === 'UPDATE' ? baseValuesByKey : null
+        });
+        const savedRow = res.projectRow;
+        if (res.headerSig) payload.headerSig = res.headerSig;
+
+        if (res.mode === 'CREATE') {
+          payload.rows.push(savedRow);
+        } else {
+          const idx = payload.rows.findIndex(r => r._id === savedRow._id || r._row === savedRow._row);
+          if (idx !== -1) payload.rows[idx] = savedRow;
+          else payload.rows.push(savedRow);
+        }
+
+        if (savedRow._3d && !payload.distinct3Digits.includes(savedRow._3d)) {
+          payload.distinct3Digits.push(savedRow._3d);
+          payload.distinct3Digits.sort();
+        }
+
+        STATE.modal.isDirty = false;
+        STATE.modal.dirtyKeys = new Set();
+        closeProjectOverlay(true);
+        populateFilterSelects(payload, false);
+        applyFiltersAndRender();
+        showToast(res.message || 'Topic saved.', 'success');
+      } catch (err) {
+        const msg = err.message || String(err);
+        if (msg.indexOf('columns were modified') !== -1) {
+          STATE.isLiveSynced = false;
+          STATE.liveSyncError = 'Master Sheet columns changed — click Refresh';
+          renderContextBanner(payload);
+        }
+        showToast(msg, 'error', 8000);
+      } finally {
+        setBusy(false);
+      }
+    }
+
+    // =========================================================================
+    // 5. ADMINISTRATION MODAL (SNAPSHOTS & _SYS_USERS)
+    // =========================================================================
+    let adminUsersFetchPromise = null;
+
+    async function openAdminModal(initialSubtab) {
+      if (!STATE.user || !STATE.user.isAdmin) return;
+      document.getElementById('adminOverlay').classList.add('is-open');
+      renderAdminMilestoneCards();
+      switchAdminSubtab(initialSubtab || 'MILESTONES');
+      if (!STATE.adminUsers.length) loadAdminUsers();
+    }
+
+    function closeAdminModal() {
+      closeUsrEmailDropdown();
+      document.getElementById('adminOverlay').classList.remove('is-open');
+    }
+
+    async function switchAdminSubtab(tab) {
+      const isM = tab === 'MILESTONES';
+      document.getElementById('admTabMilestones').classList.toggle('is-active', isM);
+      document.getElementById('admTabUsers').classList.toggle('is-active', !isM);
+      document.getElementById('admPaneMilestones').style.display = isM ? 'block' : 'none';
+      document.getElementById('admPaneUsers').style.display = isM ? 'none' : 'block';
+      if (!isM) renderPendingUsers_();
+      if (!isM && !STATE.adminUsers.length) await loadAdminUsers();
+    }
+
+    function renderAdminMilestoneCards() {
+      const linksHtml = [];
+      if (STATE.appInfo.masterUrl) linksHtml.push('<a class="btn btn-tonal btn-sm" href="' + escAttr(STATE.appInfo.masterUrl) + '" target="_blank" rel="noopener">Master Sheet ↗</a>');
+      if (STATE.appInfo.archiveFolderUrl) linksHtml.push('<a class="btn btn-tonal btn-sm" href="' + escAttr(STATE.appInfo.archiveFolderUrl) + '" target="_blank" rel="noopener">Snapshots Drive Folder ↗</a>');
+      document.getElementById('admDriveLinks').innerHTML = linksHtml.join('');
+
+      document.getElementById('milestoneAdminList').innerHTML = STATE.milestones.filter(m => !m.isLive).map(m => {
+        const isUnlocked = m.status === 'UNLOCKED';
+        const hasPhoto = Boolean(m.fileId);
+        const statusChip = isUnlocked ? '<span class="chip chip-green">Unlocked &amp; Visible</span>' : '<span class="chip chip-neutral">Grayed Out / Locked</span>';
+        const metaText = hasPhoto ? ('Latest snapshot: ' + formatLongDate(m.frozenAt) + (m.frozenBy ? ' by ' + m.frozenBy : '')) : 'No snapshot generated yet.';
+
+        let btns = '';
+        if (!hasPhoto) {
+          btns += '<button type="button" class="btn btn-primary-blue btn-sm" onclick="triggerMilestoneAction(\'' + escAttr(m.id) + '\', \'FREEZE\')">Freeze &amp; Publish ' + escHtml(m.label) + '</button>';
+        } else if (!isUnlocked) {
+          btns += '<button type="button" class="btn btn-tonal btn-sm" onclick="triggerMilestoneAction(\'' + escAttr(m.id) + '\', \'UNLOCK\')">Unlock (existing snapshot)</button>';
+          btns += '<button type="button" class="btn btn-primary-blue btn-sm" onclick="triggerMilestoneAction(\'' + escAttr(m.id) + '\', \'REFREEZE\')">New Snapshot &amp; Publish</button>';
+        } else {
+          if (m.fileUrl) btns += '<a class="btn btn-tonal btn-sm" href="' + escAttr(m.fileUrl) + '" target="_blank" rel="noopener">View Sheet ↗</a>';
+          btns += '<button type="button" class="btn btn-amber btn-sm" onclick="triggerMilestoneAction(\'' + escAttr(m.id) + '\', \'REFREEZE\')">Overwrite / Re-freeze</button>';
+          btns += '<button type="button" class="btn btn-danger-ghost btn-sm" onclick="triggerMilestoneAction(\'' + escAttr(m.id) + '\', \'LOCK\')">Re-lock</button>';
+        }
+
+        return '<div class="milestone-admin-card"><div class="mac-info"><div class="mac-title"><span>' + escHtml(m.label) + '</span><span style="font-weight:400; font-size:12.5px; color:var(--text-muted);">(' + escHtml(m.period) + ')</span>' + statusChip + '</div><div class="mac-meta">' + escHtml(metaText) + '</div></div><div class="mac-actions">' + btns + '</div></div>';
+      }).join('');
+    }
+
+    async function triggerMilestoneAction(milestoneId, action) {
+      const msgs = {
+        FREEZE: 'Confirm freezing and publishing "' + milestoneId + '"?\nA frozen copy will be created in Drive and the tab will be unlocked.',
+        REFREEZE: 'Replace the "' + milestoneId + '" snapshot with a fresh copy of the Topics tab?',
+        LOCK: 'Re-lock (gray out) the "' + milestoneId + '" tab?',
+        UNLOCK: 'Unlock "' + milestoneId + '" using its existing snapshot?'
+      };
+      if (!confirm(msgs[action] || 'Confirm?')) return;
+
+      const isCopy = (action === 'FREEZE' || action === 'REFREEZE');
+      setBusy(true, isCopy ? ('Creating Snapshot ' + milestoneId + '…') : 'Updating milestone…', isCopy ? 'Duplicating in Drive and flattening formulas (5 to 15 sec)' : '');
+      try {
+        const res = await callServer('apiAdminMilestoneAction', { milestoneId, action });
+        STATE.milestones = res.milestones || STATE.milestones;
+        if (res.archiveFolderUrl) STATE.appInfo.archiveFolderUrl = res.archiveFolderUrl;
+        delete STATE.tabCache[milestoneId];
+
+        if (action === 'LOCK' && STATE.activeTabId === milestoneId) {
+          STATE.activeTabId = 'PROJECTS';
+          activateTabPayload(STATE.tabCache['PROJECTS'], false);
+        }
+        renderMilestoneTabs();
+        renderAdminMilestoneCards();
+        showToast(res.message || 'Milestone updated.', 'success');
+      } catch (err) {
+        showToast(err.message, 'error', 7000);
+      } finally {
+        setBusy(false);
+      }
+    }
+
+    async function loadAdminUsers(forceReload) {
+      const codes = getAvailable3Digits();
+      document.getElementById('usrQuick3dChips').innerHTML = '<span style="font-size:11.5px; color:var(--text-muted); align-self:center;">Quick add:</span>' +
+        codes.map(d => '<button type="button" class="btn btn-tonal btn-sm" style="height:24px; padding:0 9px; font-size:11px;" onclick="append3dToUserForm(\'' + escAttr(d) + '\')">+ ' + escHtml(d) + '</button>').join('');
+
+      if (!forceReload && STATE.adminUsers.length > 0) {
+        renderAdminUsersTable();
+        return;
+      }
+      if (adminUsersFetchPromise) return adminUsersFetchPromise;
+
+      const tbody = document.getElementById('usersTableBody');
+      if (tbody && !STATE.adminUsers.length) {
+        tbody.innerHTML = '<tr><td colspan="5" style="text-align:center; color:var(--text-muted);">Loading users…</td></tr>';
+      }
+
+      adminUsersFetchPromise = (async () => {
+        try {
+          const res = await callServer('apiAdminUsersAction', { action: 'LIST' });
+          STATE.adminUsers = res.users || [];
+          seedKnownPeopleFromAdminUsers();
+          renderAdminUsersTable();
+        } catch (err) {
+          showToast(err.message, 'error');
+        } finally {
+          adminUsersFetchPromise = null;
+        }
+      })();
+
+      return adminUsersFetchPromise;
+    }
+
+    const USER_BATCH = [];
+    let userBatchFocus = '';
+    let userSaveInFlight = false;
+
+    function pendingDomId_(email) {
+      return String(email || '').toLowerCase().replace(/[^a-z0-9]/g, '-');
+    }
+
+    function syncPendingFromDom_() {
+      for (let i = 0; i < USER_BATCH.length; i++) {
+        const person = USER_BATCH[i];
+        const domId = pendingDomId_(person.email);
+        const roleEl = document.getElementById('pendRole-' + domId);
+        const scopeEl = document.getElementById('pend3d-' + domId);
+        if (roleEl) person.role = roleEl.value;
+        if (scopeEl && person.role === 'EDITOR') {
+          person.allowed3Digits = scopeEl.value.split(/[,;|]/).map(s => s.trim().toUpperCase()).filter(Boolean);
+        }
+      }
+    }
+
+    function renderPendingUsers_() {
+      const box = document.getElementById('usrPendingList');
+      if (!box) return;
+      if (!USER_BATCH.length) {
+        box.innerHTML = '<div class="user-pending-empty">Nobody in this list yet. Search a name and press Enter.</div>';
+        return;
+      }
+      box.innerHTML = USER_BATCH.map(person => {
+        const domId = pendingDomId_(person.email);
+        const role = person.role || 'EDITOR';
+        const scopeDisabled = role !== 'EDITOR';
+        const scopeValue = role === 'ADMIN' ? 'ALL' : (role === 'VIEWER' ? '' : (person.allowed3Digits || []).join(', '));
+        return (
+          '<div class="user-pending-row">' +
+            '<div class="user-pending-who">' +
+              '<div class="user-pending-name">' + escHtml(person.displayName || person.email) + '</div>' +
+              '<div class="user-pending-email">' + escHtml(person.email) + '</div>' +
+            '</div>' +
+            '<div class="field-item">' +
+              '<label class="field-label">Role</label>' +
+              '<select id="pendRole-' + domId + '" class="f-control" onchange="onPendingRoleChange(\'' + domId + '\')">' +
+                '<option value="EDITOR"' + (role === 'EDITOR' ? ' selected' : '') + '>EDITOR</option>' +
+                '<option value="ADMIN"' + (role === 'ADMIN' ? ' selected' : '') + '>ADMIN</option>' +
+                '<option value="VIEWER"' + (role === 'VIEWER' ? ' selected' : '') + '>VIEWER</option>' +
+              '</select>' +
+            '</div>' +
+            '<div class="field-item">' +
+              '<label class="field-label">3Digit scope</label>' +
+              '<input type="text" id="pend3d-' + domId + '" class="f-control" placeholder="ESA, EST…"' +
+                ' value="' + escAttr(scopeValue) + '"' +
+                (scopeDisabled ? ' disabled' : '') +
+                ' onfocus="setPendingFocus(\'' + escAttr(person.email) + '\')"' +
+                ' oninput="onPending3dInput(\'' + domId + '\')">' +
+            '</div>' +
+            '<button type="button" class="btn btn-danger-ghost btn-sm" onclick="removePendingUser(\'' + domId + '\')">Remove</button>' +
+          '</div>'
+        );
+      }).join('');
+    }
+
+    function addPendingUser_(person) {
+      const email = String((person && person.email) || '').trim().toLowerCase();
+      if (!email || email.indexOf('@') === -1) {
+        showToast('Invalid email address.', 'error');
+        return;
+      }
+      if (USER_BATCH.some(item => item.email === email)) {
+        userBatchFocus = email;
+        showToast(email + ' is already in the list.', 'info', 2200);
+        document.getElementById('usrEmailInput').value = '';
+        closeUsrEmailDropdown();
+        return;
+      }
+      const existing = (STATE.adminUsers || []).find(u => String(u.email || '').toLowerCase() === email);
+      USER_BATCH.push({
+        email: email,
+        displayName: (existing && existing.displayName) || person.displayName || email,
+        role: existing ? (existing.role || 'EDITOR') : 'EDITOR',
+        allowed3Digits: existing && Array.isArray(existing.allowed3Digits) ? existing.allowed3Digits.slice() : []
+      });
+      userBatchFocus = email;
+      document.getElementById('usrEmailInput').value = '';
+      EMAIL_AC.selectedEmail = '';
+      EMAIL_AC.selectedDisplayName = '';
+      closeUsrEmailDropdown();
+      renderPendingUsers_();
+      document.getElementById('usrEmailInput').focus();
+    }
+
+    function commitTypedEmail_() {
+      const raw = document.getElementById('usrEmailInput').value.trim();
+      if (!raw) return;
+      if (raw.indexOf('@') === -1) {
+        showToast('Choose a person in the list, or type a full email.', 'error');
+        return;
+      }
+      const email = raw.toLowerCase();
+      addPendingUser_({
+        email: email,
+        displayName: email === EMAIL_AC.selectedEmail ? EMAIL_AC.selectedDisplayName : ''
+      });
+    }
+
+    function onPendingRoleChange(domId) {
+      const person = USER_BATCH.find(item => pendingDomId_(item.email) === domId);
+      if (!person) return;
+      const roleEl = document.getElementById('pendRole-' + domId);
+      person.role = roleEl ? roleEl.value : 'EDITOR';
+      if (person.role === 'ADMIN') person.allowed3Digits = ['ALL'];
+      if (person.role === 'VIEWER') person.allowed3Digits = [];
+      userBatchFocus = person.email;
+      renderPendingUsers_();
+    }
+
+    function onPending3dInput(domId) {
+      const person = USER_BATCH.find(item => pendingDomId_(item.email) === domId);
+      const scopeEl = document.getElementById('pend3d-' + domId);
+      if (!person || !scopeEl) return;
+      person.allowed3Digits = scopeEl.value.split(/[,;|]/).map(s => s.trim().toUpperCase()).filter(Boolean);
+      userBatchFocus = person.email;
+    }
+
+    function setPendingFocus(email) {
+      userBatchFocus = String(email || '').toLowerCase();
+    }
+
+    function removePendingUser(domId) {
+      const idx = USER_BATCH.findIndex(item => pendingDomId_(item.email) === domId);
+      if (idx === -1) return;
+      if (USER_BATCH[idx].email === userBatchFocus) userBatchFocus = '';
+      USER_BATCH.splice(idx, 1);
+      renderPendingUsers_();
+    }
+
+    function append3dToUserForm(code) {
+      syncPendingFromDom_();
+      const person = USER_BATCH.find(item => item.email === userBatchFocus) || USER_BATCH[USER_BATCH.length - 1];
+      if (!person) {
+        showToast('Add a person first.', 'info');
+        return;
+      }
+      if (person.role !== 'EDITOR') {
+        showToast('3Digit scope applies to Editors.', 'info');
+        return;
+      }
+      const cur = person.allowed3Digits || [];
+      if (cur.indexOf(code) === -1) cur.push(code);
+      person.allowed3Digits = cur;
+      userBatchFocus = person.email;
+      renderPendingUsers_();
+    }
+
+    const EMAIL_AC = {
+      timer: null,
+      reqSeq: 0,
+      items: [],
+      activeIndex: -1,
+      selectedDisplayName: '',
+      selectedEmail: '',
+      DISPLAY_LIMIT: 8,
+      queryCache: new Map(),
+      knownPeople: new Map()
+    };
+
+    function seedKnownPeopleFromAdminUsers() {
+      (STATE.adminUsers || []).forEach(u => {
+        if (u && u.email) {
+          EMAIL_AC.knownPeople.set(u.email.toLowerCase(), {
+            email: u.email.toLowerCase(),
+            displayName: u.displayName || u.email
+          });
+        }
+      });
+    }
+
+    function enrichClientCandidates_(list) {
+      const roleByEmail = new Map((STATE.adminUsers || []).map(u => [u.email.toLowerCase(), u]));
+      return list.map(c => {
+        const m = roleByEmail.get(c.email.toLowerCase());
+        return {
+          email: c.email,
+          displayName: (m && m.displayName) || c.displayName,
+          existingRole: m ? m.role : ''
+        };
+      });
+    }
+
+    function getInstantLocalMatches_(qLower) {
+      seedKnownPeopleFromAdminUsers();
+      const matches = [];
+      EMAIL_AC.knownPeople.forEach(person => {
+        const e = person.email;
+        const n = (person.displayName || '').toLowerCase();
+        if (e.includes(qLower) || n.includes(qLower)) {
+          matches.push(person);
+        }
+      });
+      matches.sort((a, b) => {
+        const aStarts = a.email.startsWith(qLower) || (a.displayName || '').toLowerCase().startsWith(qLower) ? 0 : 1;
+        const bStarts = b.email.startsWith(qLower) || (b.displayName || '').toLowerCase().startsWith(qLower) ? 0 : 1;
+        if (aStarts !== bStarts) return aStarts - bStarts;
+        return (a.displayName || '').localeCompare(b.displayName || '');
+      });
+      return enrichClientCandidates_(matches.slice(0, EMAIL_AC.DISPLAY_LIMIT));
+    }
+
+    function suggestionMatchesQuery_(person, qLower) {
+      const email = String((person && person.email) || '').toLowerCase();
+      const name = String((person && person.displayName) || '').toLowerCase();
+      return email.indexOf(qLower) !== -1 || name.indexOf(qLower) !== -1;
+    }
+
+    function lookupSessionSuggestions_(qLower) {
+      const exact = EMAIL_AC.queryCache.get(qLower);
+      if (exact && Array.isArray(exact.suggestions)) return exact.suggestions;
+
+      let bestKey = '';
+      let best = null;
+      EMAIL_AC.queryCache.forEach((entry, key) => {
+        if (!entry || !entry.complete || !Array.isArray(entry.suggestions)) return;
+        if (key.length < 2 || key.length <= bestKey.length || !qLower.startsWith(key)) return;
+        bestKey = key;
+        best = entry;
+      });
+      if (!best) return null;
+
+      const filtered = best.suggestions.filter(person => suggestionMatchesQuery_(person, qLower));
+      EMAIL_AC.queryCache.set(qLower, { suggestions: filtered, complete: true });
+      return filtered;
+    }
+
+    document.addEventListener('click', (evt) => {
+      const wrap = document.getElementById('usrEmailAcWrap');
+      if (wrap && !wrap.contains(evt.target)) closeUsrEmailDropdown();
+    });
+
+    function onUsrEmailInput() {
+      const val = document.getElementById('usrEmailInput').value.trim();
+      const qLower = val.toLowerCase();
+
+      if (qLower !== EMAIL_AC.selectedEmail) {
+        EMAIL_AC.selectedDisplayName = '';
+      }
+
+      clearTimeout(EMAIL_AC.timer);
+      if (val.length < 2) {
+        closeUsrEmailDropdown();
+        return;
+      }
+
+      // 1. Instant hit if this query, or a shorter complete one, is already known
+      const sessionHit = lookupSessionSuggestions_(qLower);
+      if (sessionHit) {
+        EMAIL_AC.reqSeq++;
+        EMAIL_AC.items = enrichClientCandidates_(sessionHit).slice(0, EMAIL_AC.DISPLAY_LIMIT);
+        EMAIL_AC.activeIndex = EMAIL_AC.items.length > 0 ? 0 : -1;
+        renderUsrEmailDropdown('', false);
+        return;
+      }
+
+      // 2. Instant 0ms local preview from previously seen colleagues (no flicker while typing)
+      const instantMatches = getInstantLocalMatches_(qLower);
+      if (instantMatches.length > 0) {
+        EMAIL_AC.items = instantMatches;
+        EMAIL_AC.activeIndex = 0;
+        renderUsrEmailDropdown('', true);
+      } else {
+        const box = document.getElementById('usrEmailDropdown');
+        box.innerHTML = '<div class="email-ac-status">Searching directory…</div>';
+        box.style.display = 'block';
+      }
+
+      EMAIL_AC.timer = setTimeout(() => fetchUsrEmailSuggestions(val), 220);
+    }
+
+    async function fetchUsrEmailSuggestions(query) {
+      const qLower = query.toLowerCase();
+      const seq = ++EMAIL_AC.reqSeq;
+      const prevActiveEmail = (EMAIL_AC.activeIndex >= 0 && EMAIL_AC.items[EMAIL_AC.activeIndex])
+        ? EMAIL_AC.items[EMAIL_AC.activeIndex].email
+        : '';
+
+      try {
+        const res = await callServer('apiSearchPeople', query);
+        if (seq !== EMAIL_AC.reqSeq) return;
+
+        const allServerItems = res.suggestions || [];
+        allServerItems.forEach(p => {
+          if (p && p.email) {
+            EMAIL_AC.knownPeople.set(p.email.toLowerCase(), {
+              email: p.email.toLowerCase(),
+              displayName: p.displayName || p.email
+            });
+          }
+        });
+
+        if (!res.warning) {
+          EMAIL_AC.queryCache.set(qLower, { suggestions: allServerItems, complete: !!res.complete });
+        }
+
+        EMAIL_AC.items = enrichClientCandidates_(allServerItems).slice(0, EMAIL_AC.DISPLAY_LIMIT);
+        const preservedIdx = prevActiveEmail
+          ? EMAIL_AC.items.findIndex(it => it.email === prevActiveEmail)
+          : -1;
+        EMAIL_AC.activeIndex = preservedIdx !== -1 ? preservedIdx : (EMAIL_AC.items.length > 0 ? 0 : -1);
+        renderUsrEmailDropdown(res.warning || '', false);
+      } catch (err) {
+        if (seq !== EMAIL_AC.reqSeq) return;
+        if (!EMAIL_AC.items.length) {
+          const box = document.getElementById('usrEmailDropdown');
+          box.innerHTML = '<div class="email-ac-status is-warn">' + escHtml(err.message) + '</div>';
+        }
+      }
+    }
+
+    function renderUsrEmailDropdown(warningText, isRefreshingMore) {
+      const box = document.getElementById('usrEmailDropdown');
+      if (!EMAIL_AC.items.length) {
+        box.innerHTML =
+          '<div class="email-ac-status">' +
+            (warningText ? escHtml(warningText) : 'No directory match — continue typing full email.') +
+          '</div>';
+        box.style.display = 'block';
+        return;
+      }
+
+      const listHtml = EMAIL_AC.items.map((item, idx) => {
+        const initials = (item.displayName || item.email || 'U')
+          .split(/\s+/)
+          .map(p => p.charAt(0).toUpperCase())
+          .slice(0, 2)
+          .join('');
+        const roleTag = item.existingRole
+          ? '<span class="chip chip-neutral" style="font-size:10px; padding:1px 6px;">' + escHtml(item.existingRole) + '</span>'
+          : '';
+
+        return (
+          '<div class="email-ac-item' + (idx === EMAIL_AC.activeIndex ? ' is-active' : '') + '" ' +
+               'onmousedown="event.preventDefault(); selectUsrEmailSuggestion(' + idx + ')" ' +
+               'onmouseenter="setUsrEmailActiveIdx(' + idx + ')">' +
+            '<span class="email-ac-avatar">' + escHtml(initials || 'U') + '</span>' +
+            '<div class="email-ac-meta">' +
+              '<div class="email-ac-name">' + escHtml(item.displayName) + ' ' + roleTag + '</div>' +
+              '<div class="email-ac-addr">' + escHtml(item.email) + '</div>' +
+            '</div>' +
+          '</div>'
+        );
+      }).join('');
+
+      const footerHtml = warningText
+        ? '<div class="email-ac-status is-warn">' + escHtml(warningText) + '</div>'
+        : (isRefreshingMore ? '<div class="email-ac-status" style="font-size:11px; padding:4px 10px;">Searching directory for more…</div>' : '');
+
+      box.innerHTML = listHtml + footerHtml;
+      box.style.display = 'block';
+    }
+
+    function setUsrEmailActiveIdx(idx) {
+      EMAIL_AC.activeIndex = idx;
+      const rows = document.querySelectorAll('#usrEmailDropdown .email-ac-item');
+      rows.forEach((r, i) => r.classList.toggle('is-active', i === idx));
+    }
+
+    function onUsrEmailKeydown(e) {
+      const box = document.getElementById('usrEmailDropdown');
+      const isOpen = box && box.style.display !== 'none';
+
+      if (e.key === 'Escape' && isOpen) {
+        e.preventDefault();
+        e.stopPropagation();
+        closeUsrEmailDropdown();
+        return;
+      }
+
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        if (isOpen && EMAIL_AC.items.length && EMAIL_AC.activeIndex >= 0 && EMAIL_AC.items[EMAIL_AC.activeIndex]) {
+          selectUsrEmailSuggestion(EMAIL_AC.activeIndex);
+        } else {
+          commitTypedEmail_();
+        }
+        return;
+      }
+
+      if (!isOpen || !EMAIL_AC.items.length) return;
+
+      if (e.key === 'ArrowDown') {
+        e.preventDefault();
+        setUsrEmailActiveIdx((EMAIL_AC.activeIndex + 1) % EMAIL_AC.items.length);
+      } else if (e.key === 'ArrowUp') {
+        e.preventDefault();
+        setUsrEmailActiveIdx((EMAIL_AC.activeIndex - 1 + EMAIL_AC.items.length) % EMAIL_AC.items.length);
+      }
+    }
+
+    function selectUsrEmailSuggestion(idx) {
+      const item = EMAIL_AC.items[idx];
+      if (!item) return;
+      clearTimeout(EMAIL_AC.timer);
+      EMAIL_AC.reqSeq++;
+      addPendingUser_({ email: item.email, displayName: item.displayName || '' });
+    }
+
+    function closeUsrEmailDropdown() {
+      const box = document.getElementById('usrEmailDropdown');
+      if (box) box.style.display = 'none';
+      EMAIL_AC.items = [];
+      EMAIL_AC.activeIndex = -1;
+    }
+
+    function prefillUserForm(idx) {
+      const u = STATE.adminUsers[idx];
+      if (!u) return;
+      addPendingUser_({ email: u.email, displayName: u.displayName || '' });
+    }
+
+    async function saveUserAccess() {
+      closeUsrEmailDropdown();
+      syncPendingFromDom_();
+      if (userSaveInFlight) {
+        showToast('The previous save is still running.', 'info');
+        return;
+      }
+      if (!USER_BATCH.length) {
+        showToast('Add at least one person.', 'error');
+        return;
+      }
+      for (let i = 0; i < USER_BATCH.length; i++) {
+        const person = USER_BATCH[i];
+        if (person.role === 'EDITOR' && !(person.allowed3Digits && person.allowed3Digits.length)) {
+          showToast('Specify at least one 3Digit for ' + person.email + '.', 'error');
+          return;
+        }
+      }
+
+      const records = USER_BATCH.map(person => ({
+        email: person.email,
+        role: person.role,
+        allowed3Digits: person.role === 'EDITOR' ? person.allowed3Digits.join(', ') : '',
+        displayName: person.displayName || ''
+      }));
+      const saveBtn = document.getElementById('usrSaveBtn');
+      userSaveInFlight = true;
+      if (saveBtn) { saveBtn.disabled = true; saveBtn.textContent = 'Saving…'; }
+
+      try {
+        const res = await callServer('apiAdminUsersAction', { action: 'UPSERT_MANY', userRecords: records });
+        STATE.adminUsers = res.users || [];
+        seedKnownPeopleFromAdminUsers();
+        USER_BATCH.splice(0, USER_BATCH.length);
+        userBatchFocus = '';
+        renderPendingUsers_();
+        renderAdminUsersTable();
+        showToast(res.message || 'Permissions saved.', 'success');
+      } catch (err) {
+        showToast(err.message || 'Save failed.', 'error');
+      } finally {
+        userSaveInFlight = false;
+        if (saveBtn) { saveBtn.disabled = false; saveBtn.textContent = 'Save'; }
+      }
+    }
+
+    async function removeUserAccess(email) {
+      if (!confirm('Remove custom permissions for ' + email + '?')) return;
+      const tableBtns = document.querySelectorAll('#usersTableBody button');
+      tableBtns.forEach(b => { b.disabled = true; });
+
+      try {
+        const res = await callServer('apiAdminUsersAction', { action: 'DELETE', email });
+        STATE.adminUsers = res.users || [];
+        renderAdminUsersTable();
+        showToast(res.message || 'User removed.', 'success');
+      } catch (err) {
+        tableBtns.forEach(b => { b.disabled = false; });
+        showToast(err.message, 'error');
+      }
+    }
+
+    function renderAdminUsersTable() {
+      const tbody = document.getElementById('usersTableBody');
+      if (!STATE.adminUsers.length) {
+        tbody.innerHTML = '<tr><td colspan="5" style="text-align:center; color:var(--text-muted);">No users configured.</td></tr>';
+        return;
+      }
+      tbody.innerHTML = STATE.adminUsers.map((u, idx) => {
+        const roleChip = u.role === 'ADMIN' ? '<span class="chip chip-purple">ADMIN</span>' : (u.role === 'EDITOR' ? '<span class="chip chip-green">EDITOR</span>' : '<span class="chip chip-neutral">VIEWER</span>');
+        const scopeHtml = (u.allowed3Digits && u.allowed3Digits.length) ? u.allowed3Digits.map(d => '<span class="chip chip-3d" style="margin-right:4px;">' + escHtml(d) + '</span>').join('') : '<span class="num-zero">Read-only</span>';
+        return '<tr><td style="font-weight:600;">' + escHtml(u.displayName || '') + '</td><td>' + escHtml(u.email) + '</td><td>' + roleChip + '</td><td>' + scopeHtml + '</td><td style="text-align:right; white-space:nowrap;"><button type="button" class="btn btn-tonal btn-sm" onclick="prefillUserForm(' + idx + ')">Edit</button> <button type="button" class="btn btn-danger-ghost btn-sm" onclick="removeUserAccess(\'' + escAttr(u.email) + '\')">Remove</button></td></tr>';
+      }).join('');
+    }
+
+    // =========================================================================
+    // 6. UTILITIES
+    // =========================================================================
+    function setBusy(active, title, sub) {
+      if (title) document.getElementById('busyTitle').textContent = title;
+      if (sub !== undefined) document.getElementById('busySub').textContent = sub;
+      document.getElementById('busyVeil').classList.toggle('is-active', Boolean(active));
+    }
+
+    function showToast(message, type, durationMs) {
+      const stack = document.getElementById('toastStack');
+      const el = document.createElement('div');
+      el.className = 'toast' + (type === 'success' ? ' is-success' : (type === 'error' ? ' is-error' : ''));
+      el.textContent = message;
+      stack.appendChild(el);
+      setTimeout(() => { el.style.opacity = '0'; el.style.transition = 'opacity 0.2s'; setTimeout(() => el.remove(), 220); }, durationMs || 4200);
+    }
+
+    const KEUR_FMT = new Intl.NumberFormat('en-GB', { maximumFractionDigits: 1 });
+    const SHORT_DATE_FMT = new Intl.DateTimeFormat('en-GB', { day: '2-digit', month: '2-digit', year: '2-digit' });
+    const LONG_DATE_FMT = new Intl.DateTimeFormat('en-GB', { day: '2-digit', month: '2-digit', year: 'numeric' });
+    const LONG_TIME_FMT = new Intl.DateTimeFormat('en-GB', { hour: '2-digit', minute: '2-digit' });
+
+    function formatKiloEuro(num) {
+      const rounded = Math.round((Number(num) || 0) * 10) / 10;
+      return KEUR_FMT.format(rounded);
+    }
+    function formatShortDate(iso) { const d = new Date(iso); return isNaN(d.getTime()) ? iso : SHORT_DATE_FMT.format(d); }
+    function formatLongDate(iso) { const d = new Date(iso); return isNaN(d.getTime()) ? iso : LONG_DATE_FMT.format(d) + ' at ' + LONG_TIME_FMT.format(d); }
+    function escHtml(s) { return String(s == null ? '' : s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;'); }
+    function escAttr(s) { return escHtml(s); }
+    function svgLockIcon() { return '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><rect x="3" y="11" width="18" height="11" rx="2"></rect><path d="M7 11V7a5 5 0 0 1 10 0v4"></path></svg>'; }
+    function svgCameraIcon(sz) { const s = sz || 13; return '<svg width="' + s + '" height="' + s + '" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"></path><circle cx="12" cy="13" r="4"></circle></svg>'; }
+  </script>
+</body>
+</html>

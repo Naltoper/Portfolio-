@@ -1,0 +1,11 @@
+{
+  "name": "ss-portfolio-manager",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "start": "node preview/server.mjs",
+    "dev": "node preview/server.mjs",
+    "build": "node --check preview/server.mjs",
+    "test": "node test/run.mjs"
+  }
+}

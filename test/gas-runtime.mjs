@@ -1,0 +1,971 @@
+/**
+ * In-memory stand-in for the Apps Script services this project calls.
+ * The real S&S sheet stays in the Airbus Helicopters domain; tests talk to this
+ * workbook instead, through the same Code.gs the browser app will run.
+ */
+
+const MASTER_ID = '1ankQ_155NccRpJF9uuQn0dkcOHoKDZYeSCVUe19PiZ0';
+
+function colToNumber(letters) {
+  let n = 0;
+  for (const ch of letters) n = n * 26 + (ch.charCodeAt(0) - 64);
+  return n;
+}
+
+function numberToCol(n) {
+  let letters = '';
+  let col = n;
+  while (col > 0) {
+    const rem = (col - 1) % 26;
+    letters = String.fromCharCode(65 + rem) + letters;
+    col = Math.floor((col - 1) / 26);
+  }
+  return letters;
+}
+
+function shiftFormula(formula, dRow, dCol) {
+  if (!formula || (dRow === 0 && dCol === 0)) return formula;
+  return formula.replace(/(\$?)([A-Z]+)(\$?)(\d+)/g, (_m, colAbs, col, rowAbs, row) => {
+    const nextCol = colAbs ? col : numberToCol(colToNumber(col) + dCol);
+    const nextRow = rowAbs ? row : String(Number(row) + dRow);
+    return colAbs + nextCol + rowAbs + nextRow;
+  });
+}
+
+function emptyCell() {
+  return { v: '', f: '', dv: null };
+}
+
+function cellHasContent(cell) {
+  if (!cell) return false;
+  if (cell.f) return true;
+  return cell.v !== '' && cell.v !== null && cell.v !== undefined;
+}
+
+function dateSerial(value) {
+  const utc = Date.UTC(value.getFullYear(), value.getMonth(), value.getDate());
+  return Math.round((utc - Date.UTC(1899, 11, 30)) / 86400000);
+}
+
+function displayOf(cell) {
+  if (!cell || cell.v === null || cell.v === undefined || cell.v === '') return '';
+  if (cell.v instanceof Date) {
+    const y = cell.v.getFullYear();
+    const m = String(cell.v.getMonth() + 1).padStart(2, '0');
+    const d = String(cell.v.getDate()).padStart(2, '0');
+    return y + '-' + m + '-' + d;
+  }
+  if (typeof cell.v === 'boolean') return cell.v ? 'TRUE' : 'FALSE';
+  return String(cell.v);
+}
+
+function rawOf(cell, render) {
+  if (!cell) return '';
+  if (render === 'FORMULA' && cell.f) return cell.f;
+  if (cell.v instanceof Date) {
+    return render === 'FORMATTED' ? displayOf(cell) : dateSerial(cell.v);
+  }
+  if (render === 'FORMATTED') return displayOf(cell);
+  if (cell.v === null || cell.v === undefined) return '';
+  return cell.v;
+}
+
+function writeCell(cell, value, parseFormulas) {
+  if (parseFormulas && typeof value === 'string' && value.charAt(0) === "'") {
+    cell.f = '';
+    cell.v = value.slice(1);
+    return;
+  }
+  if (parseFormulas && typeof value === 'string' && value.charAt(0) === '=') {
+    cell.f = value;
+    cell.v = '';
+    return;
+  }
+  cell.f = '';
+  cell.v = value;
+}
+
+export function createRuntime(files, options = {}) {
+  const state = {
+    activeEmail: options.activeEmail || 'admin.deploy@airbus.com',
+    effectiveEmail: options.effectiveEmail || 'admin.deploy@airbus.com',
+    cache: new Map(),
+    props: new Map(),
+    locked: false,
+    toasts: [],
+    workbooks: new Map(),
+    folder: null,
+    nextSheetId: 1,
+    nextFileId: 1,
+    directorySearches: []
+  };
+
+  const master = options.workbook || { id: MASTER_ID, title: 'S&S Portfolio', timeZone: 'Europe/Paris', sheets: [] };
+  master.sheets.forEach(sheet => {
+    sheet.workbook = master;
+    if (sheet.sheetId >= state.nextSheetId) state.nextSheetId = sheet.sheetId + 1;
+  });
+  state.workbooks.set(master.id, master);
+
+  function blankSheet(workbook, name) {
+    const sheet = {
+      workbook,
+      name,
+      sheetId: state.nextSheetId++,
+      hidden: false,
+      maxRows: 1000,
+      cells: [],
+      merges: []
+    };
+    workbook.sheets.push(sheet);
+    return sheet;
+  }
+
+  function lastRow(sheet) {
+    for (let r = sheet.cells.length - 1; r >= 0; r--) {
+      const row = sheet.cells[r] || [];
+      for (let c = 0; c < row.length; c++) {
+        if (cellHasContent(row[c])) return r + 1;
+      }
+    }
+    return 0;
+  }
+
+  function lastColumn(sheet) {
+    let max = 0;
+    for (const row of sheet.cells) {
+      if (!row) continue;
+      for (let c = row.length - 1; c >= 0; c--) {
+        if (cellHasContent(row[c])) {
+          if (c + 1 > max) max = c + 1;
+          break;
+        }
+      }
+    }
+    for (const merge of sheet.merges) {
+      if ((merge.endColumnIndex || 0) > max) max = merge.endColumnIndex;
+    }
+    return max;
+  }
+
+  function ensureCell(sheet, row, col) {
+    while (sheet.cells.length < row) sheet.cells.push([]);
+    const line = sheet.cells[row - 1];
+    while (line.length < col) line.push(emptyCell());
+    return line[col - 1];
+  }
+
+  function readCell(sheet, row, col) {
+    const line = sheet.cells[row - 1];
+    if (!line || col < 1 || col > line.length) return null;
+    return line[col - 1];
+  }
+
+  function makeRange(sheet, row, col, numRows, numCols) {
+    const range = {
+      sheet,
+      row,
+      col,
+      numRows,
+      numCols,
+      getRow: () => row,
+      getColumn: () => col,
+      getNumRows: () => numRows,
+      getNumColumns: () => numCols,
+      getLastRow: () => row + numRows - 1,
+      getLastColumn: () => col + numCols - 1,
+      getSheet: () => sheetApi(sheet),
+      getA1Notation: () => {
+        const a = numberToCol(col) + row;
+        const b = numberToCol(col + numCols - 1) + (row + numRows - 1);
+        return a === b ? a : a + ':' + b;
+      },
+      getValue: () => rawOf(readCell(sheet, row, col), 'RAW'),
+      getDisplayValue: () => displayOf(readCell(sheet, row, col)),
+      setValue(value) {
+        writeCell(ensureCell(sheet, row, col), value, true);
+        return range;
+      },
+      getValues() {
+        return grid(sheet, row, col, numRows, numCols, 'RAW');
+      },
+      getDisplayValues() {
+        return grid(sheet, row, col, numRows, numCols, 'FORMATTED');
+      },
+      getFormulas() {
+        const out = [];
+        for (let r = 0; r < numRows; r++) {
+          const line = [];
+          for (let c = 0; c < numCols; c++) {
+            const cell = readCell(sheet, row + r, col + c);
+            line.push(cell && cell.f ? cell.f : '');
+          }
+          out.push(line);
+        }
+        return out;
+      },
+      setValues(values) {
+        for (let r = 0; r < values.length; r++) {
+          for (let c = 0; c < values[r].length; c++) {
+            writeCell(ensureCell(sheet, row + r, col + c), values[r][c], true);
+          }
+        }
+        return range;
+      },
+      setFontWeight() {
+        return range;
+      },
+      clearDataValidations() {
+        for (let r = 0; r < numRows; r++) {
+          for (let c = 0; c < numCols; c++) {
+            const cell = readCell(sheet, row + r, col + c);
+            if (cell) cell.dv = null;
+          }
+        }
+        return range;
+      },
+      getDataValidations() {
+        const out = [];
+        for (let r = 0; r < numRows; r++) {
+          const line = [];
+          for (let c = 0; c < numCols; c++) {
+            const cell = readCell(sheet, row + r, col + c);
+            line.push(cell ? cell.dv : null);
+          }
+          out.push(line);
+        }
+        return out;
+      },
+      getMergedRanges() {
+        const r2 = row + numRows - 1;
+        const c2 = col + numCols - 1;
+        const found = [];
+        for (const merge of sheet.merges) {
+          const mr1 = (merge.startRowIndex || 0) + 1;
+          const mr2 = merge.endRowIndex || mr1;
+          const mc1 = (merge.startColumnIndex || 0) + 1;
+          const mc2 = merge.endColumnIndex || mc1;
+          const hit = mr1 <= r2 && mr2 >= row && mc1 <= c2 && mc2 >= col;
+          if (hit) found.push(makeRange(sheet, mr1, mc1, mr2 - mr1 + 1, mc2 - mc1 + 1));
+        }
+        return found;
+      },
+      copyTo(dest, type) {
+        const dRow = dest.row - row;
+        const dCol = dest.col - col;
+        for (let r = 0; r < numRows; r++) {
+          for (let c = 0; c < numCols; c++) {
+            const src = readCell(sheet, row + r, col + c) || emptyCell();
+            const dst = ensureCell(dest.sheet, dest.row + r, dest.col + c);
+            if (type === 'PASTE_FORMULA') {
+              if (src.f) {
+                dst.f = shiftFormula(src.f, dRow, dCol);
+                dst.v = src.v;
+              }
+            } else if (type === 'PASTE_DATA_VALIDATION') {
+              dst.dv = src.dv;
+            } else if (type === 'PASTE_FORMAT') {
+              dst.format = true;
+            } else {
+              dst.v = src.v;
+              dst.f = src.f ? shiftFormula(src.f, dRow, dCol) : '';
+              dst.dv = src.dv;
+            }
+          }
+        }
+        return dest;
+      }
+    };
+    return range;
+  }
+
+  function grid(sheet, row, col, numRows, numCols, render) {
+    const out = [];
+    for (let r = 0; r < numRows; r++) {
+      const line = [];
+      for (let c = 0; c < numCols; c++) line.push(rawOf(readCell(sheet, row + r, col + c), render));
+      out.push(line);
+    }
+    return out;
+  }
+
+  function sheetApi(sheet) {
+    const api = {
+      getName: () => sheet.name,
+      getSheetId: () => sheet.sheetId,
+      getParent: () => workbookApi(sheet.workbook),
+      hideSheet() {
+        sheet.hidden = true;
+      },
+      getLastRow: () => lastRow(sheet),
+      getLastColumn: () => lastColumn(sheet),
+      getMaxRows: () => sheet.maxRows,
+      insertRowAfter(afterRow) {
+        while (sheet.cells.length < afterRow) sheet.cells.push([]);
+        sheet.cells.splice(afterRow, 0, []);
+        sheet.maxRows += 1;
+      },
+      deleteRow(row) {
+        if (row >= 1 && row <= sheet.cells.length) sheet.cells.splice(row - 1, 1);
+      },
+      appendRow(values) {
+        const dest = lastRow(sheet) + 1;
+        for (let c = 0; c < values.length; c++) writeCell(ensureCell(sheet, dest, c + 1), values[c], true);
+      },
+      getDataRange() {
+        const rows = Math.max(1, lastRow(sheet));
+        const cols = Math.max(1, lastColumn(sheet));
+        return makeRange(sheet, 1, 1, rows, cols);
+      },
+      getRange(...args) {
+        if (args.length === 1 && typeof args[0] === 'string') {
+          const parsed = parseA1(args[0]);
+          return makeRange(sheet, parsed.row, parsed.col, parsed.numRows, parsed.numCols);
+        }
+        if (args.length === 2) return makeRange(sheet, args[0], args[1], 1, 1);
+        if (args.length === 3) return makeRange(sheet, args[0], args[1], args[2], 1);
+        return makeRange(sheet, args[0], args[1], args[2], args[3]);
+      }
+    };
+    return api;
+  }
+
+  function parseA1(input) {
+    const text = String(input).replace(/\$/g, '');
+    const rowsOnly = text.match(/^(\d+):(\d+)$/);
+    if (rowsOnly) {
+      const row = Number(rowsOnly[1]);
+      const end = Number(rowsOnly[2]);
+      return { row, col: 1, numRows: end - row + 1, numCols: 26 };
+    }
+    const single = text.match(/^([A-Z]+)(\d+)$/);
+    if (single) return { row: Number(single[2]), col: colToNumber(single[1]), numRows: 1, numCols: 1 };
+    const span = text.match(/^([A-Z]+)(\d+):([A-Z]+)(\d+)$/);
+    if (!span) throw new Error('Unsupported A1 range: ' + input);
+    const row = Number(span[2]);
+    const col = colToNumber(span[1]);
+    const row2 = Number(span[4]);
+    const col2 = colToNumber(span[3]);
+    return { row, col, numRows: row2 - row + 1, numCols: col2 - col + 1 };
+  }
+
+  function workbookApi(workbook) {
+    return {
+      getName: () => workbook.title,
+      getId: () => workbook.id,
+      getSpreadsheetTimeZone: () => workbook.timeZone,
+      getSheetByName: (name) => {
+        const found = workbook.sheets.find(s => s.name === name);
+        return found ? sheetApi(found) : null;
+      },
+      getSheets: () => workbook.sheets.map(sheetApi),
+      insertSheet(name) {
+        return sheetApi(blankSheet(workbook, name));
+      },
+      deleteSheet(sheetObj) {
+        const name = sheetObj.getName();
+        const idx = workbook.sheets.findIndex(s => s.name === name);
+        if (idx !== -1) workbook.sheets.splice(idx, 1);
+      },
+      toast(message, title) {
+        state.toasts.push({ message, title: title || '' });
+      }
+    };
+  }
+
+  function cloneWorkbook(source, id, title) {
+    const copy = { id, title, timeZone: source.timeZone, sheets: [] };
+    for (const sheet of source.sheets) {
+      copy.sheets.push({
+        workbook: copy,
+        name: sheet.name,
+        sheetId: state.nextSheetId++,
+        hidden: sheet.hidden,
+        maxRows: sheet.maxRows,
+        merges: sheet.merges.map(m => ({ ...m })),
+        cells: sheet.cells.map(row => row.map(cell => ({
+          v: cell.v instanceof Date ? new Date(cell.v.getTime()) : cell.v,
+          f: cell.f,
+          dv: cell.dv
+        })))
+      });
+    }
+    state.workbooks.set(id, copy);
+    return copy;
+  }
+
+  function fileFor(workbook) {
+    const file = {
+      id: workbook.id,
+      name: workbook.title,
+      trashed: false,
+      getId: () => file.id,
+      getName: () => file.name,
+      getUrl: () => 'https://docs.google.com/spreadsheets/d/' + file.id + '/edit',
+      setName(name) {
+        file.name = name;
+        workbook.title = name;
+      },
+      isTrashed: () => file.trashed,
+      setTrashed(flag) {
+        file.trashed = Boolean(flag);
+      },
+      makeCopy(title, _folder) {
+        const id = 'snap-' + state.nextFileId++;
+        const copy = cloneWorkbook(workbook, id, title);
+        return fileFor(copy);
+      }
+    };
+    return file;
+  }
+
+  function parseSheetsRange(a1) {
+    let sheetName = '';
+    let rest = a1;
+    if (a1.charAt(0) === "'") {
+      let name = '';
+      let i = 1;
+      while (i < a1.length) {
+        if (a1.charAt(i) === "'") {
+          if (a1.charAt(i + 1) === "'") {
+            name += "'";
+            i += 2;
+            continue;
+          }
+          i += 1;
+          if (a1.charAt(i) === '!') i += 1;
+          sheetName = name;
+          rest = a1.slice(i);
+          break;
+        }
+        name += a1.charAt(i);
+        i += 1;
+      }
+    } else if (a1.includes('!')) {
+      const cut = a1.indexOf('!');
+      sheetName = a1.slice(0, cut);
+      rest = a1.slice(cut + 1);
+    }
+    return { sheetName, rest };
+  }
+
+  function valuesFor(workbook, a1, render) {
+    const { sheetName, rest } = parseSheetsRange(a1);
+    const sheet = workbook.sheets.find(s => s.name === sheetName);
+    if (!sheet) throw new Error('Sheet not found: ' + sheetName);
+    if (!rest) {
+      const rows = lastRow(sheet);
+      const cols = lastColumn(sheet);
+      return rows && cols ? grid(sheet, 1, 1, rows, cols, render) : [];
+    }
+    const parsed = parseA1(rest);
+    const cols = rest.match(/^\d+:\d+$/) ? Math.max(1, lastColumn(sheet)) : parsed.numCols;
+    const col = rest.match(/^\d+:\d+$/) ? 1 : parsed.col;
+    return grid(sheet, parsed.row, col, parsed.numRows, cols, render);
+  }
+
+  function writeValues(workbook, a1, values, parseFormulas) {
+    const { sheetName, rest } = parseSheetsRange(a1);
+    const sheet = workbook.sheets.find(s => s.name === sheetName);
+    if (!sheet) throw new Error('Sheet not found: ' + sheetName);
+    const parsed = parseA1(rest);
+    for (let r = 0; r < values.length; r++) {
+      for (let c = 0; c < values[r].length; c++) {
+        writeCell(ensureCell(sheet, parsed.row + r, parsed.col + c), values[r][c], parseFormulas);
+      }
+    }
+  }
+
+  const cacheApi = {
+    get(key) {
+      const hit = state.cache.get(key);
+      if (!hit) return null;
+      if (hit.expires < Date.now()) {
+        state.cache.delete(key);
+        return null;
+      }
+      return hit.value;
+    },
+    put(key, value, ttl) {
+      state.cache.set(key, { value: String(value), expires: Date.now() + (ttl || 600) * 1000 });
+    },
+    getAll(keys) {
+      const out = {};
+      for (const key of keys) {
+        const value = cacheApi.get(key);
+        if (value != null) out[key] = value;
+      }
+      return out;
+    },
+    putAll(entries, ttl) {
+      for (const key of Object.keys(entries)) cacheApi.put(key, entries[key], ttl);
+    },
+    remove(key) {
+      state.cache.delete(key);
+    },
+    removeAll(keys) {
+      for (const key of keys) state.cache.delete(key);
+    }
+  };
+
+  const propsApi = {
+    getProperty: (key) => (state.props.has(key) ? state.props.get(key) : null),
+    setProperty: (key, value) => {
+      state.props.set(key, String(value));
+    },
+    deleteProperty: (key) => {
+      state.props.delete(key);
+    },
+    getProperties: () => Object.fromEntries(state.props.entries()),
+    setProperties(entries) {
+      for (const key of Object.keys(entries)) state.props.set(key, String(entries[key]));
+    }
+  };
+
+  const directory = options.directory || [
+    { name: 'Lea Martin', email: 'lea.martin@airbus.com' }
+  ];
+
+  function dvToApi(dv) {
+    if (!dv || typeof dv.getCriteriaType !== 'function') return null;
+    const type = dv.getCriteriaType();
+    if (type === 'VALUE_IN_LIST') {
+      const opts = (dv.getCriteriaValues()[0] || []);
+      return {
+        condition: {
+          type: 'ONE_OF_LIST',
+          values: opts.map(value => ({ userEnteredValue: String(value) }))
+        }
+      };
+    }
+    if (type === 'CHECKBOX') return { condition: { type: 'BOOLEAN' } };
+    if (type === 'VALUE_IN_RANGE') {
+      const range = dv.getCriteriaValues()[0];
+      const a1 = range && range.getA1Notation ? range.getA1Notation() : String(range || '');
+      const sheetName = range && range.getSheet ? range.getSheet().getName() : '';
+      const formula = sheetName ? "='" + String(sheetName).replace(/'/g, "''") + "'!" + a1 : '=' + a1;
+      return { condition: { type: 'ONE_OF_RANGE', values: [{ userEnteredValue: formula }] } };
+    }
+    if (String(type).indexOf('DATE') !== -1) return { condition: { type: 'DATE_IS_VALID_DATE' } };
+    return null;
+  }
+
+  function gridDataFor(sheet, a1) {
+    const cols = Math.max(lastColumn(sheet), 1);
+    const rowData = [];
+    for (let r = 0; r < a1.numRows; r++) {
+      const values = [];
+      for (let c = 0; c < cols; c++) {
+        const cell = readCell(sheet, a1.row + r, c + 1);
+        const apiDv = cell && cell.dv ? dvToApi(cell.dv) : null;
+        values.push(apiDv ? { dataValidation: apiDv } : {});
+      }
+      rowData.push({ values });
+    }
+    return { startRow: a1.row - 1, startColumn: a1.col - 1, rowData };
+  }
+
+  const sandbox = {
+    console: options.console || console,
+    MASTER_ID,
+    CacheService: { getScriptCache: () => cacheApi },
+    PropertiesService: { getScriptProperties: () => propsApi },
+    LockService: {
+      getScriptLock: () => ({
+        tryLock: () => {
+          if (state.locked) return false;
+          state.locked = true;
+          return true;
+        },
+        releaseLock: () => {
+          state.locked = false;
+        }
+      })
+    },
+    Session: {
+      getActiveUser: () => ({ getEmail: () => state.activeEmail }),
+      getEffectiveUser: () => ({ getEmail: () => state.effectiveEmail }),
+      getScriptTimeZone: () => 'Europe/Paris'
+    },
+    Utilities: {
+      formatDate(date, tz, pattern) {
+        const fmt = new Intl.DateTimeFormat('en-GB', {
+          timeZone: tz || 'Europe/Paris',
+          year: 'numeric',
+          month: '2-digit',
+          day: '2-digit',
+          hour: '2-digit',
+          minute: '2-digit',
+          hourCycle: 'h23'
+        });
+        const parts = {};
+        for (const part of fmt.formatToParts(date)) parts[part.type] = part.value;
+        return pattern
+          .replace('yyyy', parts.year)
+          .replace('MM', parts.month)
+          .replace('dd', parts.day)
+          .replace('HH', parts.hour)
+          .replace('mm', parts.minute);
+      }
+    },
+    SpreadsheetApp: {
+      CopyPasteType: {
+        PASTE_FORMAT: 'PASTE_FORMAT',
+        PASTE_FORMULA: 'PASTE_FORMULA',
+        PASTE_DATA_VALIDATION: 'PASTE_DATA_VALIDATION'
+      },
+      DataValidationCriteria: {
+        VALUE_IN_LIST: 'VALUE_IN_LIST',
+        VALUE_IN_RANGE: 'VALUE_IN_RANGE',
+        CHECKBOX: 'CHECKBOX',
+        DATE_IS_VALID_DATE: 'DATE_IS_VALID_DATE'
+      },
+      openById: (id) => {
+        const workbook = state.workbooks.get(id);
+        if (!workbook) throw new Error('Spreadsheet not found: ' + id);
+        return workbookApi(workbook);
+      },
+      getActiveSpreadsheet: () => workbookApi(master),
+      flush() {}
+    },
+    DriveApp: {
+      getFileById: (id) => fileFor(state.workbooks.get(id)),
+      getFolderById: (id) => {
+        if (!state.folder || state.folder.id !== id) throw new Error('Folder not found: ' + id);
+        return state.folder;
+      },
+      getFoldersByName: (name) => {
+        const matches = state.folder && state.folder.name === name ? [state.folder] : [];
+        let i = 0;
+        return { hasNext: () => i < matches.length, next: () => matches[i++] };
+      },
+      createFolder: (name) => {
+        state.folder = {
+          id: 'folder-' + state.nextFileId++,
+          name,
+          trashed: false,
+          getId() { return this.id; },
+          isTrashed() { return this.trashed; }
+        };
+        return state.folder;
+      }
+    },
+    HtmlService: {
+      XFrameOptionsMode: { ALLOWALL: 'ALLOWALL' },
+      createHtmlOutputFromFile(name) {
+        const content = files[name];
+        if (content == null) throw new Error('HTML file not found: ' + name);
+        return { getContent: () => content };
+      },
+      createTemplateFromFile(name) {
+        return {
+          evaluate() {
+            const raw = files[name];
+            if (raw == null) throw new Error('HTML file not found: ' + name);
+            const content = raw.replace(/<\?!=\s*include\('([^']+)'\)\s*;?\s*\?>/g, (_m, included) => {
+              if (files[included] == null) throw new Error('HTML file not found: ' + included);
+              return files[included];
+            });
+            const output = {
+              getContent: () => content,
+              setTitle() { return output; },
+              addMetaTag() { return output; },
+              setXFrameOptionsMode() { return output; }
+            };
+            return output;
+          }
+        };
+      }
+    },
+    Sheets: {
+      Spreadsheets: {
+        get(id, options) {
+          const workbook = state.workbooks.get(id);
+          if (!workbook) throw new Error('Spreadsheet not found: ' + id);
+          return {
+            properties: { title: workbook.title, timeZone: workbook.timeZone },
+            sheets: workbook.sheets.map(sheet => {
+              const entry = {
+                properties: { sheetId: sheet.sheetId, title: sheet.name },
+                merges: sheet.merges
+              };
+              if (options && options.includeGridData) {
+                const data = [];
+                for (const range of options.ranges || []) {
+                  const parsed = parseSheetsRange(range);
+                  if (parsed.sheetName && parsed.sheetName !== sheet.name) continue;
+                  data.push(gridDataFor(sheet, parseA1(parsed.rest || '1:1')));
+                }
+                entry.data = data;
+              }
+              return entry;
+            })
+          };
+        },
+        batchUpdate(body, id) {
+          const workbook = state.workbooks.get(id);
+          for (const request of body.requests || []) {
+            if (!request.deleteDimension) continue;
+            const range = request.deleteDimension.range;
+            const sheet = workbook.sheets.find(s => s.sheetId === range.sheetId);
+            const start = range.startIndex;
+            const end = range.endIndex;
+            sheet.cells.splice(start, end - start);
+          }
+          return {};
+        },
+        Values: {
+          get(id, range, options = {}) {
+            const workbook = state.workbooks.get(id);
+            const render = options.valueRenderOption === 'FORMULA'
+              ? 'FORMULA'
+              : (options.valueRenderOption === 'FORMATTED_VALUE' ? 'FORMATTED' : 'RAW');
+            return { values: valuesFor(workbook, range, render) };
+          },
+          batchGet(id, request) {
+            const workbook = state.workbooks.get(id);
+            const render = request.valueRenderOption === 'FORMATTED_VALUE' ? 'FORMATTED' : 'RAW';
+            return {
+              valueRanges: request.ranges.map(range => ({ values: valuesFor(workbook, range, render) }))
+            };
+          },
+          update(body, id, range, options = {}) {
+            const workbook = state.workbooks.get(id);
+            writeValues(workbook, range, body.values || [], options.valueInputOption !== 'RAW');
+            return {};
+          },
+          append(body, id, range) {
+            const workbook = state.workbooks.get(id);
+            const { sheetName } = parseSheetsRange(range);
+            const sheet = workbook.sheets.find(s => s.name === sheetName);
+            const dest = lastRow(sheet) + 1;
+            const values = body.values || [];
+            for (let r = 0; r < values.length; r++) {
+              for (let c = 0; c < values[r].length; c++) {
+                writeCell(ensureCell(sheet, dest + r, c + 1), values[r][c], false);
+              }
+            }
+            return {};
+          }
+        }
+      }
+    },
+    People: {
+      People: {
+        searchDirectoryPeople({ query, sources }) {
+          state.directorySearches.push({ query: query, sources: sources || [] });
+          const q = String(query || '').toLowerCase();
+          const people = directory.filter(person =>
+            person.email.toLowerCase().includes(q) || person.name.toLowerCase().includes(q)
+          );
+          return {
+            people: people.map(person => ({
+              names: [{ displayName: person.name }],
+              emailAddresses: [{ value: person.email }]
+            }))
+          };
+        },
+        searchContacts() {
+          return { results: [] };
+        }
+      },
+      OtherContacts: {
+        search() {
+          return { results: [] };
+        }
+      }
+    }
+  };
+
+  return { sandbox, state, master };
+}
+
+export function validationList(options) {
+  return {
+    getCriteriaType: () => 'VALUE_IN_LIST',
+    getCriteriaValues: () => [options.slice()]
+  };
+}
+
+export function validationCheckbox() {
+  return {
+    getCriteriaType: () => 'CHECKBOX',
+    getCriteriaValues: () => []
+  };
+}
+
+export function buildWorkbook({ withSystemSheets, projects }) {
+  const workbook = {
+    id: MASTER_ID,
+    title: 'S&S Portfolio (local stand-in)',
+    timeZone: 'Europe/Paris',
+    sheets: []
+  };
+
+  const main = {
+    workbook,
+    name: 'S&S Projects Database',
+    sheetId: 1419181878,
+    hidden: false,
+    maxRows: 1000,
+    cells: [],
+    merges: [
+      { startRowIndex: 1, endRowIndex: 2, startColumnIndex: 0, endColumnIndex: 5 },
+      { startRowIndex: 1, endRowIndex: 2, startColumnIndex: 5, endColumnIndex: 10 },
+      { startRowIndex: 2, endRowIndex: 3, startColumnIndex: 0, endColumnIndex: 4 },
+      { startRowIndex: 2, endRowIndex: 3, startColumnIndex: 4, endColumnIndex: 5 },
+      { startRowIndex: 2, endRowIndex: 3, startColumnIndex: 5, endColumnIndex: 8 },
+      { startRowIndex: 2, endRowIndex: 3, startColumnIndex: 8, endColumnIndex: 10 }
+    ]
+  };
+
+  const headerL1 = ['PROJECT BASICS', '', '', '', '', 'BUDGET', '', '', '', ''];
+  const headerL2 = ['Identity', '', '', '', 'Narrative', 'Planning', '', '', '2026', ''];
+  const headers = [
+    'Project ID S&S', 'Project Name', 'Dpt Owner', 'Dpt Owner 3D', 'Description',
+    'Start Date', 'Active', 'Status', 'Opex 2026', 'Opex rollup 2026'
+  ];
+  const listRule = validationList(['Draft', 'Go', 'Hold']);
+  const checkRule = validationCheckbox();
+
+  function putRow(sheet, rowNumber, values, formulas) {
+    const line = [];
+    for (let c = 0; c < values.length; c++) {
+      const formula = formulas && formulas[c] ? formulas[c] : '';
+      line.push({ v: formula ? '' : values[c], f: formula, dv: null });
+    }
+    sheet.cells[rowNumber - 1] = line;
+  }
+
+  putRow(main, 1, ['', '', '', '', '', '', '', '', 'Total', '']);
+  putRow(main, 2, headerL1);
+  putRow(main, 3, headerL2);
+  putRow(main, 4, headers);
+
+  projects.forEach((project, index) => {
+    const rowNumber = 5 + index;
+    const formula = '=I' + rowNumber;
+    putRow(main, rowNumber, project);
+    const line = main.cells[rowNumber - 1];
+    line[6].dv = checkRule;
+    line[7].dv = listRule;
+    line[9] = { v: project[8], f: formula, dv: null };
+  });
+  workbook.sheets.push(main);
+
+  if (withSystemSheets) {
+    const snapshots = {
+      workbook,
+      name: '_SYS_SNAPSHOTS',
+      sheetId: 2,
+      hidden: true,
+      maxRows: 100,
+      cells: [],
+      merges: []
+    };
+    putRow(snapshots, 1, ['MilestoneId', 'Label', 'Period', 'Order', 'Status', 'FileId', 'FileUrl', 'FrozenAt', 'FrozenBy']);
+    const milestones = [
+      ['OP', 'OP', 'January', 1],
+      ['FC1', 'FC1', 'February • Call For Proj.', 2],
+      ['FC2', 'FC2', 'May', 3],
+      ['FC3', 'FC3', 'July', 4],
+      ['LANDING', 'Landing', 'October', 5]
+    ];
+    milestones.forEach((item, index) => {
+      putRow(snapshots, index + 2, [item[0], item[1], item[2], item[3], 'LOCKED', '', '', '', '']);
+    });
+    putRow(snapshots, 1, snapshots.cells[0].map(cell => cell.v).concat(['', 'LastEsSeq']));
+    snapshots.cells[0][10] = { v: 'LastEsSeq', f: '', dv: null };
+    snapshots.cells[1][10] = { v: 4, f: '', dv: null };
+
+    const users = {
+      workbook,
+      name: '_SYS_USERS',
+      sheetId: 3,
+      hidden: true,
+      maxRows: 100,
+      cells: [],
+      merges: []
+    };
+    putRow(users, 1, ['Email', 'Role', 'Allowed3Digits', 'DisplayName', 'UpdatedAt']);
+    putRow(users, 2, ['admin.deploy@airbus.com', 'ADMIN', 'ALL', 'Admin Deploy', '2026-01-01T00:00:00.000Z']);
+    putRow(users, 3, ['editor.esa@airbus.com', 'EDITOR', 'ESA', 'Editor Esa', '2026-01-01T00:00:00.000Z']);
+    putRow(users, 4, ['viewer@airbus.com', 'VIEWER', '', 'Viewer User', '2026-01-01T00:00:00.000Z']);
+
+    workbook.sheets.push(snapshots, users);
+  }
+
+  return workbook;
+}
+
+export function buildShiftedTopicWorkbook() {
+  const workbook = {
+    id: MASTER_ID,
+    title: 'S&S Topics (shifted stand-in)',
+    timeZone: 'Europe/Paris',
+    sheets: []
+  };
+  const main = {
+    workbook,
+    name: 'S&S Projects Database',
+    sheetId: 1419181878,
+    hidden: false,
+    maxRows: 1000,
+    cells: [],
+    merges: [
+      { startRowIndex: 1, endRowIndex: 2, startColumnIndex: 12, endColumnIndex: 13 }
+    ]
+  };
+  const headers = [
+    'Notes', 'Topic type', 'Topic ID S&S', 'Topic Name', 'Dpt Owner 3D',
+    'Project ID internal', 'Forum', 'Forum 2027', 'Funding Level 1', 'Funding Level 1 2027',
+    'Status 2027', 'Group S&S level', 'Opex', 'Actuals', 'Commitments', 'Actuals next'
+  ];
+  const l1 = headers.map(() => '');
+  const l2 = headers.map(() => '');
+  l1[12] = 'BUDGET';
+  l1[13] = 'BUDGET';
+  l1[14] = 'BUDGET';
+  l1[15] = 'BUDGET';
+  l2[12] = '2\u00A0026';
+  l2[13] = '2026';
+  l2[14] = '2026';
+  l2[15] = '2027';
+  function putRow(sheet, rowNumber, values) {
+    sheet.cells[rowNumber - 1] = values.map(value => ({ v: value, f: '', dv: null }));
+  }
+  putRow(main, 1, headers.map(() => ''));
+  putRow(main, 2, l1);
+  putRow(main, 3, l2);
+  putRow(main, 4, headers);
+  const typeRule = validationList(['Project', 'Operational']);
+  const rows = [
+    ['', 'Project', 'ES-0001', 'Tiger - GFE dump import functionality', 'ESA', 'INT-1', 'Aero', 'Later', 'Level A', 'Later A', 'Closed', 'Group X', 80, 15, 4, 99],
+    ['', 'Operational', 'ES-0002', 'Cabin', 'ESV', 'INT-2', 'Cabin', 'Later', 'Level B', 'Later B', 'Open', 'Group Y', 20, 3, 1, 50],
+    ['', 'Project', '', '', '', '', '', '', '', '', '', '', '', '', '', '']
+  ];
+  rows.forEach((row, index) => {
+    putRow(main, 5 + index, row);
+    main.cells[4 + index][1].dv = typeRule;
+  });
+  workbook.sheets.push(main);
+
+  const snapshots = {
+    workbook, name: '_SYS_SNAPSHOTS', sheetId: 2, hidden: true, maxRows: 100, cells: [], merges: []
+  };
+  putRow(snapshots, 1, ['MilestoneId', 'Label', 'Period', 'Order', 'Status', 'FileId', 'FileUrl', 'FrozenAt', 'FrozenBy', '', 'LastEsSeq']);
+  putRow(snapshots, 2, ['OP', 'OP', 'January', 1, 'LOCKED', '', '', '', '', '', 2]);
+  const users = {
+    workbook, name: '_SYS_USERS', sheetId: 3, hidden: true, maxRows: 100, cells: [], merges: []
+  };
+  putRow(users, 1, ['Email', 'Role', 'Allowed3Digits', 'DisplayName', 'UpdatedAt']);
+  putRow(users, 2, ['admin.deploy@airbus.com', 'ADMIN', 'ALL', 'Admin Deploy', '2026-01-01T00:00:00.000Z']);
+  workbook.sheets.push(snapshots, users);
+  return workbook;
+}
+
+export const SAMPLE_PROJECTS = [
+  ['ES-0001', 'Main rotor', 'ESV', 'ESV', 'Blade program', '2026-01-15', true, 'Go', 100],
+  ['ES-0002', 'Avionics', 'ESA', 'ESA', 'Cockpit suite', '2026-02-02', false, 'Draft', 40],
+  ['ES-0004', 'Training rigs', 'EST', 'EST', 'Simulator', '2026-03-03', true, 'Hold', 10]
+];

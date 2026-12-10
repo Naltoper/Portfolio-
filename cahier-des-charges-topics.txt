@@ -1,0 +1,464 @@
+Ce cahier des charges d'implémentation détaille étape par étape toutes les modifications à effectuer dans les 3 fichiers du projet Google Apps Script (Code.gs, Index.html, Styles.html) pour corriger le décalage lié à Topic type, passer l'interface sur la terminologie Topic(s) et solidifier la lecture dynamique du Google Sheet.
+
+CONSIGNE CRITIQUE POUR LE DÉVELOPPEUR — INTERDICTION DU RECHERCHER/REMPLACER GLOBAL : Ne surtout pas faire un Ctrl+H automatique de Project vers Topic dans le code. De nombreux identifiants techniques internes (tabId: 'PROJECTS', apiSaveProject, ProjectModule, #projectOverlay, .project-modal, openProjectRowModal) font fonctionner la communication client/serveur et le CSS. Seuls les textes visibles par l'utilisateur listés dans ce document doivent être modifiés.
+
+1. Architecture cible & Principes directeurs
+Le bug actuel vient du fait que le code identifie certaines colonnes critiques par un nom figé (/^project name$/i) et se replie sur une position fixe (schema[1], soit la colonne B) lorsqu'il ne trouve pas ce titre. L'insertion de Topic type en colonne B et le renommage de Project Name en Topic Name en colonne C provoquent donc la lecture de la mauvaise colonne à l'affichage, au tri, à la duplication et à la sauvegarde.
+
+Pour assainir l'application sans dépendre de l'ordre des colonnes ni des futurs renommages prévus par l'équipe qui gère le Google Sheet, le développeur doit appliquer 4 principes :
+
+Identification par "Rôles sémantiques" (col.role) sans repli sur le numéro de colonne : Le backend attribue un rôle unique (ID, TOPIC_TYPE, NAME, OWNER_3D, etc.) à chaque colonne reconnue en ligne 4 via une liste d'alias acceptant à la fois Topic... et Project.... Si une colonne n'existe pas, son index vaut -1 (aucun repli sur schema[0] ou schema[1]).
+
+Résolution de l'onglet maître par identifiant technique (gid) puis par alias : L'équipe Sheet étant susceptible de renommer l'onglet S&S Projects Database en Topics plus tard, le backend doit d'abord chercher l'onglet via son sheetId Google Sheets (1419181878), puis via une liste de noms d'onglets acceptés.
+
+Système visuel extensible pour Topic type : L'interface associe un style dédié à Project (Bleu + icône Fusée/Cible) et à Operational (Violet + icône Engrenage), tout en prévoyant un style automatique de secours (icône Couches/Tag + 4 teintes secondaires hors couleurs de statuts) si un 3e ou 4e type est ajouté plus tard dans le Sheet.
+
+Invalidation propre des caches (V5_ → V6_) : L'application stockant le schéma des colonnes dans CacheService et PropertiesService, le changement de version des clés de cache force le rechargement immédiat de la nouvelle structure au déploiement.
+
+2. Instructions d'implémentation fichier par fichier
+FICHIER 1 : Code.gs
+Étape 1.1 — Mettre à jour APP_CONFIG, CACHE_KEYS et doGet() (Bloc 1)
+
+Dans l'objet APP_CONFIG en haut de Code.gs :
+
+Remplacer MASTER_SPREADSHEET_ID par '1ankQ_155NccRpJF9uuQn0dkcOHoKDZYeSCVUe19PiZ0' (vérifier avec le responsable projet s'il s'agit bien de l'ID cible de l'environnement déployé).
+
+Conserver MAIN_SHEET_NAME: 'S&S Projects Database' (ne rien modifier dans le Google Sheet), et ajouter juste en dessous :
+
+MAIN_SHEET_GID: 1419181878
+
+MAIN_SHEET_ALIASES: ['S&S Projects Database', 'S&S Topics Database', 'Topics Database', 'Topics', 'Projects Database']
+
+REQUIRE_TOPIC_TYPE_ON_CREATE: true (permet d'exiger la saisie du Topic type à la création d'un topic dès lors que la colonne existe dans le Sheet).
+
+Dans l'objet CACHE_KEYS, remplacer la chaîne 'V5_' par 'V6_' dans les 6 clés (INIT_OK, SYS_META, LIVE_SCHEMA, PROP_SCHEMA, LIVE_TAB, LAST_WRITE_TS).
+
+Dans la fonction doGet(), remplacer .setTitle('S&S Portfolio Manager — 3Digit') par .setTitle('S&S Topics Portfolio — 3Digit').
+
+Étape 1.2 — Créer le résolveur d'onglet résilient dans SysModule (Bloc 3)
+
+À l'intérieur de l'IIFE SysModule, ajouter et exposer dans le return final deux fonctions utilitaires :
+
+resolveMainSheet(ss) : reçoit un objet Spreadsheet et retourne l'onglet principal selon cet ordre de priorité :
+
+Chercher dans ss.getSheets() l'onglet dont s.getSheetId() === APP_CONFIG.MAIN_SHEET_GID.
+
+Sinon, chercher l'onglet dont s.getName().trim().toLowerCase() figure dans APP_CONFIG.MAIN_SHEET_ALIASES (mis en minuscules).
+
+Sinon, retourner null.
+
+isMainSheet(sheet) : retourne true si sheet.getSheetId() === APP_CONFIG.MAIN_SHEET_GID ou si son nom (trim + minuscule) figure dans APP_CONFIG.MAIN_SHEET_ALIASES.
+
+Dans getSystemMeta(forceRefresh, ssOpt) : récupérer const mainSheet = resolveMainSheet(ss); et ajouter la propriété mainSheetName: mainSheet ? mainSheet.getName() : APP_CONFIG.MAIN_SHEET_NAME dans l'objet meta mis en cache et retourné.
+
+Étape 1.3 — Implémenter les rôles sémantiques dans SchemaModule (Bloc 5)
+
+C'est le cœur de la solidification du backend :
+
+Définir la table ordonnée des rôles (ROLE_MATCHERS) en haut de SchemaModule. Chaque entrée associe un nom de rôle à une expression régulière stricte testée sur le titre nettoyé de la ligne 4 (baseLabel) :
+
+Rôle (col.role)	Expression régulière exacte à utiliser	Colonnes reconnues (et pièges évités)
+'ID'	/^(topic|project)\s*id(\s*s&s)?$/i	Reconnaît Topic ID S&S, Project ID S&S. Ignore Project ID internal.
+'TOPIC_TYPE'	/^((topic|project)\s*type|type)$/i	Reconnaît Topic type, Project type, Type.
+'NAME'	/^((topic|project)\s*(name|title)|topic|project)$/i	Reconnaît Topic Name, Project Name, Topic Title.
+'DESC'	/^(topic|project)\s*description$/i	Reconnaît Topic description, Project description.
+'OWNER_3D'	/^dpt\s*owner\s*3d$/i	Reconnaît Dpt Owner 3D.
+'DPT_OWNER'	/^dpt\s*owner$/i	Reconnaît Dpt Owner.
+'FORUM'	/^forum$/i	Reconnaît Forum. Ignore Forum 2027 en fin de feuille.
+'FUNDING_L1'	/^funding(\s*(level|lvl)\.?\s*1)?$/i	Reconnaît Funding Level 1, Funding. Ignore Funding Level 1 2027.
+'FUNDING_L2'	/^funding\s*(level|lvl)\.?\s*2$/i	Reconnaît Funding Level 2. Ignore Funding Level 2 2027.
+'PM'	/^(project|topic)\s*manager$/i	Reconnaît Project Manager, Topic Manager.
+'FOCAL'	/^focal\s*point$/i	Reconnaît Focal point.
+'STATUS'	/^internal\s*status\b/i	Reconnaît Internal status ESx. Ignore Status 2027.
+'SCORE_VAL'	/^score\s*\/?\s*100$/i	Reconnaît SCORE /100 (y compris sur 2 lignes).
+'SCORE_PRIO'	/^score\s*priority$/i	Reconnaît Score Priority.
+'GROUP'	/^group$/i	Reconnaît Group. Ignore Group S&S level.
+
+Modifier assembleSchemaObjects_ :
+
+Créer un const assignedRoles = new Set(); avant la boucle for (let c = 0; c < lastCol; c++).
+
+Pour chaque colonne c, chercher la première règle de ROLE_MATCHERS dont le rôle n'est pas encore dans assignedRoles et dont la regex valide baseLabel. Si trouvée, l'ajouter à assignedRoles et définir matchedRole.
+
+Remplacer const isPrimaryKey = c === 0 || /^project id s&s$/i.test(baseLabel); par const isPrimaryKey = (matchedRole === 'ID'); (supprimer impérativement le c === 0 || qui est dangereux si une colonne est insérée à gauche de A).
+
+Remplacer const is3DigitKey = /^dpt owner 3d$/i.test(baseLabel); par const is3DigitKey = (matchedRole === 'OWNER_3D');.
+
+Ajouter la propriété role: matchedRole || null dans chaque objet poussé dans schema.push({ ... }).
+
+Après la boucle, calculer missingRoles : vérifier quels rôles parmi ['ID', 'NAME', 'OWNER_3D'] ne figurent pas dans assignedRoles (si !isReadOnlySnapshot, vérifier aussi 'TOPIC_TYPE' en tant qu'avertissement non bloquant, mais ne pas l'exiger sur isReadOnlySnapshot === true car d'anciennes archives figées peuvent ne pas avoir cette colonne).
+
+Retourner { schema, categories, missingRoles } dans assembleSchemaObjects_, buildSnapshotSchemaFromGrids, extractSchema et getCachedLiveSchema (conserver missingRoles dans le JSON stocké en cache).
+
+Modifier resolveCategoriesAndHeaders_ :
+
+Remplacer le libellé de secours 'PROJECT BASICS' (utilisé uniquement si toute la ligne 2 est vide) par 'TOPIC BASICS'.
+
+Solidifier detectFinancialMeta_(catL1, catL2, label) :
+
+Dans le Sheet V4, la ligne 3 contient parfois des années formatées avec un espace insécable (2 026, 2 027). Avant le .match(/\b(202[6-9]|203[0-5])\b/), normaliser la chaîne avec : const combined = (catL2 + ' ' + label).replace(/\b(2)[\s\u00A0\u202F]+(0[23]\d)\b/g, '$1$2'); et faire le .match(...) sur combined.
+
+Solidifier detectFieldType_(label, finMeta, options, valType) :
+
+Remplacer dedicated project kpi dans la regex textarea par dedicated\s*(project|topic)\s*kpi pour supporter le futur renommage de cette colonne.
+
+Étape 1.4 — Adapter SnapshotModule (Bloc 6)
+
+Dans readMilestonesFromSheet(ssOpt) : sur le premier onglet (order: 0), garder impérativement id: 'PROJECTS' mais remplacer label: 'Projects' par label: 'Topics'.
+
+Dans executeMilestoneAction :
+
+Remplacer copiedSS.getSheetByName(APP_CONFIG.MAIN_SHEET_NAME) par SysModule.resolveMainSheet(copiedSS).
+
+Pour le calcul de snapMaxSeq (compteur d'ID ES-XXXX), ne pas lire frozenValues[r][0] en dur : repérer l'index de la colonne ID dans frozenValues[APP_CONFIG.ROWS.HEADERS - 1] via /^(topic|project)\s*id(\s*s&s)?$/i (repli sur 0 seulement si aucune colonne ne matche).
+
+Remplacer la suppression de cache 'SNAP_TAB_' + cleanId + ... par 'SNAP_TAB_V6_' + cleanId + ....
+
+Étape 1.5 — Adapter FastSheetReader et ProjectModule (Bloc 7)
+
+Dans FastSheetReader.parseMilestonesRows_ : remplacer label: 'Projects' par label: 'Topics' (garder id: 'PROJECTS').
+
+Dans FastSheetReader.fetchMasterBundle :
+
+Trouver mainSheetObj dans sheetList en testant d'abord s.properties.sheetId === APP_CONFIG.MAIN_SHEET_GID, sinon en testant s.properties.title (insensible à la casse) contre APP_CONFIG.MAIN_SHEET_ALIASES.
+
+Utiliser const mainTitle = mainSheetObj.properties.title; pour construire qMain = quoteSheet_(mainTitle) (au lieu d'utiliser APP_CONFIG.MAIN_SHEET_NAME en dur).
+
+Si le schéma n'est pas en cache et qu'on ouvre SpreadsheetApp, utiliser SysModule.resolveMainSheet(ss).
+
+Ajouter mainSheetName: mainTitle dans meta, et missingRoles: schemaPack.missingRoles || [] dans dataset.
+
+Dans FastSheetReader.fetchSnapshotDataset : chercher l'onglet cible via MAIN_SHEET_GID, puis MAIN_SHEET_ALIASES, puis sheetList[0], et inclure missingRoles: schemaPack.missingRoles || [].
+
+Correction critique dans FastSheetReader.buildRowsFromApiGrids_ ET ProjectModule.readSheetDataset_ :
+
+Remplacer les recherches de colonnes par :
+
+const pkCol = schema.find(c => c.role === 'ID') || null;
+
+const nameCol = schema.find(c => c.role === 'NAME') || null;
+
+const owner3dCol = schema.find(c => c.role === 'OWNER_3D') || null;
+
+Supprimer totalement || schema[1] et || schema[0] !
+
+Pour filtrer les lignes vides : extraire idStr = pkCol ? String(rawRow[pkCol.idx] ?? '').trim() : '' et nameStr = nameCol ? String(rawRow[nameCol.idx] ?? '').trim() : ''. Si pkCol || nameCol existe, ignorer la ligne si !idStr && !nameStr (cela ignore proprement une ligne vierge en bas de feuille qui aurait seulement "Project" pré-rempli dans la colonne Topic type). Si ni pkCol ni nameCol n'ont été trouvés dans le Sheet, conserver la ligne si elle possède au moins 2 cellules non vides afin de ne pas masquer toutes les données.
+
+Dans ProjectModule.getTabPayload :
+
+Accepter rawTabId === 'TOPICS' en le normalisant aussi vers 'PROJECTS'.
+
+Utiliser SysModule.resolveMainSheet(ssMaster) (et SysModule.resolveMainSheet(snapSS) || snapSS.getSheets()[0]).
+
+Passer la clé de cache snapshot en 'SNAP_TAB_V6_' + cleanTabId + '_' + targetMilestone.fileId.
+
+Propager missingRoles: cachedLive.missingRoles || [] dans l'objet retourné depuis le cache.
+
+Correction critique dans ProjectModule.saveProject :
+
+Utiliser const sheet = SysModule.resolveMainSheet(ss);.
+
+Récupérer les colonnes exclusivement par rôle :
+
+const pkCol = schema.find(c => c.role === 'ID');
+
+const nameCol = schema.find(c => c.role === 'NAME');
+
+const typeCol = schema.find(c => c.role === 'TOPIC_TYPE');
+
+const owner3dCol = schema.find(c => c.role === 'OWNER_3D');
+
+const dptOwnerCol = schema.find(c => c.role === 'DPT_OWNER');
+
+Ajouter un garde-fou immédiat : si !pkCol || !nameCol, lever une erreur explicite (throw new Error('Master Sheet structure error: required column "Topic ID S&S" or "Topic Name" is missing on row 4.');) pour interdire toute écriture décalée.
+
+En mode CREATE, si typeCol && APP_CONFIG.REQUIRE_TOPIC_TYPE_ON_CREATE et que String(valuesByKey[typeCol.key] || '').trim() est vide, lever l'erreur 'Field "' + typeCol.label + '" is required.'.
+
+Mettre à jour les 6 messages texte retournés par saveProject (voir tableau récapitulatif à l'Étape 2.5).
+
+Étape 1.6 — Adapter apiBootstrap, apiSyncLiveState et onEdit (Blocs 8 & 9)
+
+Dans apiBootstrap et apiSyncLiveState : ajouter mainSheetName: meta.mainSheetName || APP_CONFIG.MAIN_SHEET_NAME dans chaque objet appInfo, et missingRoles: cachedLive.missingRoles || [] dans initialTab.
+
+Dans onEdit(e) :
+
+Remplacer if (sName !== APP_CONFIG.MAIN_SHEET_NAME) return; par if (!SysModule.isMainSheet(sheet)) return;.
+
+Lorsqu'une édition touche les lignes d'en-tête (e.range.getRow() <= APP_CONFIG.ROWS.HEADERS), appeler aussi CacheHelper.removePersistent(CACHE_KEYS.PROP_SCHEMA); en plus de CacheHelper.remove(CACHE_KEYS.LIVE_SCHEMA);.
+
+Ne plus tester e.range.getColumn() !== 1 en dur : lire le titre en ligne 4 de la colonne éditée (sheet.getRange(APP_CONFIG.ROWS.HEADERS, e.range.getColumn()).getDisplayValue()) et vérifier qu'il correspond à /^(topic|project)\s*id(\s*s&s)?$/i, puis lire la plage des IDs existants sur e.range.getColumn() au lieu de la colonne 1.
+
+FICHIER 2 : Index.html
+Étape 2.1 — Alimenter STATE.colMap par rôles dans activateTabPayload
+
+Dans la fonction activateTabPayload(payload, resetFilterDropdowns) :
+
+Créer une fonction utilitaire locale const idxByRole = (r) => { const c = schema.find(x => x.role === r); return c ? c.idx : -1; };.
+
+Remplacer tout le bloc STATE.colMap = { ... } par ce mapping strict (sans aucun : 1 ni : 0 de secours) :
+
+id: idxByRole('ID')
+
+type: idxByRole('TOPIC_TYPE') (nouvelle entrée)
+
+name: idxByRole('NAME')
+
+desc: idxByRole('DESC')
+
+owner3d: idxByRole('OWNER_3D')
+
+dptOwner: idxByRole('DPT_OWNER')
+
+forum: idxByRole('FORUM')
+
+fundingL1: idxByRole('FUNDING_L1')
+
+fundingL2: idxByRole('FUNDING_L2')
+
+pm: idxByRole('PM')
+
+focal: idxByRole('FOCAL')
+
+status: idxByRole('STATUS')
+
+scoreVal: idxByRole('SCORE_VAL')
+
+scorePrio: idxByRole('SCORE_PRIO')
+
+group: idxByRole('GROUP')
+
+Partout où v[cm.name] ou v[STATE.colMap.name] est lu dans Index.html (applyFiltersAndRender, buildAndOpenProjectModal), sécuriser l'accès par (cm.name >= 0 ? v[cm.name] : '') pour éviter v[-1] si la colonne venait à manquer.
+
+Dans populateModalFieldValues, la condition existante if (col.idx === STATE.colMap.name) fonctionne désormais proprement : seule la vraie colonne Topic Name reçoit 'Copy of ' + origName, tandis que Topic type conserve sa valeur d'origine (Project ou Operational) lors d'une duplication.
+
+Étape 2.2 — Créer le moteur d'icônes et de badges extensible pour Topic type
+
+Dans la section utilitaires / rendu de Index.html (près de renderStatusChip), ajouter 3 petites fonctions SVG et un résolveur visuel getTopicTypeVisual(rawVal) :
+
+Icônes SVG (13×13px, viewBox="0 0 24 24", fill="none", stroke="currentColor", stroke-width="2.1", stroke-linecap="round", stroke-linejoin="round") :
+
+Project (svgTopicProjectIcon) : Icône Fusée ou Cible (ex. fusée <path d="M4.5 16.5c-1.5 1.26-2 5-2 5s3.74-.5 5-2c.71-.84.7-2.13-.09-2.91a2.18 2.18 0 0 0-2.91-.09z"></path><path d="m12 15-3-3a22 22 0 0 1 2-3.95A12.88 12.88 0 0 1 22 2c0 2.72-.78 7.5-6 11a22.35 22.35 0 0 1-4 2z"></path><path d="M9 12H4s.55-3.03 2-4c1.62-1.08 5 0 5 0"></path><path d="M12 15v5s3.03-.55 4-2c1.08-1.62 0-5 0-5"></path>).
+
+Operational (svgTopicOpsIcon) : Icône Engrenage (<circle cx="12" cy="12" r="3"></circle><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"></path>).
+
+Tout autre type futur (svgTopicGenericIcon) : Icône Couches/Losange (<polygon points="12 2 2 7 12 12 22 7 12 2"></polygon><polyline points="2 17 12 22 22 17"></polyline><polyline points="2 12 12 17 22 12"></polyline>).
+
+Logique de getTopicTypeVisual(rawVal) :
+
+Nettoyer const label = String(rawVal || '').trim();. Si !label || label === '-', retourner null.
+
+Calculer const norm = label.toLowerCase();.
+
+Si norm === 'project' || norm.startsWith('proj') → retourner { label, chipClass: 'chip-type-project', icoClass: 'type-ico-project', iconSvg: svgTopicProjectIcon() }.
+
+Si norm === 'operational' || norm === 'operationnal' || norm.startsWith('oper') (tolère la faute d'orthographe à deux "n") → retourner { label, chipClass: 'chip-type-ops', icoClass: 'type-ico-ops', iconSvg: svgTopicOpsIcon() }.
+
+Sinon (tout futur 3e, 4e type ajouté dans le Sheet) → calculer un index stable de 1 à 4 à partir des caractères de norm (let h = 0; for (let i = 0; i < norm.length; i++) h = ((h << 5) - h + norm.charCodeAt(i)) | 0; const idx = (Math.abs(h) % 4) + 1;) et retourner { label, chipClass: 'chip-type-alt-' + idx, icoClass: 'type-ico-alt-' + idx, iconSvg: svgTopicGenericIcon() }.
+
+Fonction renderTopicTypeBadge(rawVal) :
+
+Appeler const vis = getTopicTypeVisual(rawVal);.
+
+Si !vis, retourner '<span class="num-zero">—</span>'.
+
+Sinon, retourner '<span class="chip chip-type ' + vis.chipClass + '">' + vis.iconSvg + '<span>' + escHtml(vis.label) + '</span></span>'.
+
+Étape 2.3 — Ajouter la colonne Type entre ID et Topic dans le tableau
+
+Dans renderTableHeader() :
+
+Conserver ID en sticky-col-1.
+
+Insérer immédiatement après : <th class="sticky-col-2 is-sortable" onclick="toggleSort('TYPE')">Type' + arrow('TYPE') + '</th>.
+
+Passer la colonne suivante sur class="sticky-col-3 is-sortable" avec le texte Topic (au lieu de Project) et onclick="toggleSort('NAME')".
+
+Dans applyFiltersAndRender() :
+
+Recherche texte (hay) : ajouter cm.type >= 0 ? v[cm.type] : '' dans le tableau concaténé pour la barre de recherche.
+
+Tri (enriched.sort) : ajouter le cas if (sk === 'TYPE') return String(cm.type >= 0 ? a.row.v[cm.type] || '' : '').localeCompare(String(cm.type >= 0 ? b.row.v[cm.type] || '' : '')) * dirMul;.
+
+Lignes HTML (rowsHtml[i]) :
+
+Colonne 1 (sticky-col-1) : badge r._id (inchangé).
+
+Colonne 2 (sticky-col-2) : '<td class="sticky-col-2">' + renderTopicTypeBadge(cm.type >= 0 ? v[cm.type] : '') + '</td>'.
+
+Colonne 3 (sticky-col-3, anciennement sticky-col-2) : cellule contenant nameStr, subParts et dupBtnHtml.
+
+Pied de tableau (tfoot.innerHTML) — Attention à l'alignement des colonnes figées : Remplacer la ligne totals-row par 3 cellules figées distinctes suivies du colspan="4" (qui couvre 3Digit, Forum, Status, Priority / Score) : '<td class="sticky-col-1">TOTAL</td><td class="sticky-col-2"></td><td class="sticky-col-3">' + enriched.length + ' topic(s)</td><td colspan="4"></td>' + les colonnes years + la colonne grandTotal.
+
+Étape 2.4 — Ajouter le filtre Type avec affichage [icône] texte
+
+Dans le HTML de .toolbar-left (juste avant <select id="filter3d"...>) :
+
+Insérer <select id="filterType" class="filter-select" onchange="applyFiltersAndRender()"><option value="ALL">All Types</option></select>.
+
+Dans la constante FILTER_SELECT_IDS :
+
+Ajouter 'filterType' en première position : const FILTER_SELECT_IDS = ['filterType', 'filter3d', 'filterForum', 'filterStatus', 'filterFundingL1', 'filterFundingL2'];.
+
+Dans populateFilterSelects(payload, resetValues) :
+
+Mémoriser const prevType = resetValues ? 'ALL' : document.getElementById('filterType').value;.
+
+Construire la liste des choix de filterType en fusionnant (sans doublons insensibles à la casse) :
+
+Les options de liste déroulante Google Sheets lues dans le schéma (const typeCol = (payload.schema || []).find(c => c.role === 'TOPIC_TYPE'); const schemaTypeOpts = (typeCol && Array.isArray(typeCol.options)) ? typeCol.options : [];). Crucial : permet d'afficher Operational dans le filtre même si les 552 lignes actuelles du Sheet valent encore toutes Project !
+
+Les valeurs réellement présentes dans les lignes (extractDistinctColValues(rows, STATE.colMap.type)).
+
+Remplir selType.innerHTML avec <option value="ALL">All Types</option> suivi de <option value="${escAttr(t)}">Type: ${escHtml(t)}</option>.
+
+Restaurer selType.value si l'option existe encore, sinon 'ALL'.
+
+Rétrocompatibilité Snapshots : si STATE.colMap.type === -1 et que la liste des types est vide (cas d'une archive figée avant l'ajout de la colonne), forcer selType.value = 'ALL' et masquer le conteneur du filtre (selType.closest('.cselect-wrap').style.display = 'none'), sinon ''.
+
+Dans renderCustomFilterMenuContent(selectId) (rendu [icône] texte dans la liste déroulante) :
+
+Lors de la génération de chaque .cselect-item, si selectId === 'filterType' && idx > 0 : Appeler const vis = getTopicTypeVisual(opt.value); et préfixer le libellé dans .cselect-item-text par : '<span class="cselect-type-ico ' + (vis ? vis.icoClass : '') + '">' + (vis ? vis.iconSvg : '') + '</span><span>' + escHtml(cleanItemLabel) + '</span>'.
+
+Dans syncFilterDropdownUI(selectId) (rendu [icône] texte sur le bouton fermé quand filtré) :
+
+Si selectId === 'filterType' && isFiltered : appeler const vis = getTopicTypeVisual(sel.value); et préfixer escHtml(labelText) dans .cselect-btn-label avec le même <span class="cselect-type-ico ...">...</span> pour que le bouton actif affiche aussi l'icône colorée.
+
+Dans resetFilters() et applyFiltersAndRender() :
+
+Dans resetFilters() : ajouter document.getElementById('filterType').value = 'ALL';.
+
+Dans applyFiltersAndRender() : lire const fType = document.getElementById('filterType').value;, ajouter (fType !== 'ALL' ? 1 : 0) à activeFilterCount, et filtrer chaque ligne avec : if (fType !== 'ALL' && cm.type >= 0 && String(v[cm.type] || '').trim().toLowerCase() !== fType.trim().toLowerCase()) continue;.
+
+Étape 2.5 — Sécuriser submitProjectForm() et appliquer tous les renommages UI "Project(s)" → "Topic(s)"
+
+Dans submitProjectForm() (Index.html) :
+
+Remplacer toutes les recherches schema.find(c => /^project name$/i.test(c.label)) || schema[1] par schema.find(c => c.role === 'NAME') (sans || schema[1]).
+
+En mode CREATE, récupérer aussi const typeCol = schema.find(c => c.role === 'TOPIC_TYPE'); et const dptOwnerCol = schema.find(c => c.role === 'DPT_OWNER');. Si typeCol existe, que le contrôle f_col_${typeCol.idx} n'est pas désactivé et que sa valeur est vide, scroller dessus, lui donner le focus et afficher le toast 'Please select the "' + typeCol.label + '".'.
+
+Dans renderTopbarUser() et renderContextBanner() :
+
+Afficher le vrai nom de l'onglet renvoyé par le serveur : STATE.appInfo.spreadsheetTitle + ' • ' + (STATE.appInfo.mainSheetName || 'S&S Projects Database').
+
+Si !payload.isReadOnlyTab && Array.isArray(payload.missingRoles) && payload.missingRoles.length > 0, afficher un avertissement explicite dans la bannière pour prévenir qu'un en-tête attendu ligne 4 est introuvable (Missing expected Sheet header role(s): ...).
+
+Tableau exhaustif des remplacements de textes visibles (Code.gs & Index.html) :
+
+Fichier & Emplacement	Texte actuel (Avant)	Nouveau texte à mettre (Après)
+Code.gs — doGet()	S&S Portfolio Manager — 3Digit	S&S Topics Portfolio — 3Digit
+Code.gs — SnapshotModule & FastSheetReader	label: 'Projects' (garder id: 'PROJECTS')	label: 'Topics'
+Code.gs — saveProject (CREATE nom vide)	'Field "' + (nameCol ? nameCol.label : 'Project Name') + '" is required.'	'Field "' + (nameCol ? nameCol.label : 'Topic Name') + '" is required.'
+Code.gs — saveProject (CREATE scope)	'...you can only create a project within your allowed scope...'	'...you can only create a topic within your allowed scope...'
+Code.gs — saveProject (CREATE succès)	'Project ' + nextId + ' created successfully.'	'Topic ' + nextId + ' created successfully.'
+Code.gs — saveProject (UPDATE introuvable)	'Project "' + targetId + '" not found.'	'Topic "' + targetId + '" not found.'
+Code.gs — saveProject (UPDATE refusé)	'Update denied: this project belongs to scope...'	'Update denied: this topic belongs to scope...'
+Code.gs — saveProject (UPDATE succès)	'Project ' + freshRow._id + ' updated...'	'Topic ' + freshRow._id + ' updated...'
+Index.html — <title> & .brand-title	S&S Portfolio Manager — 3Digit / S&S Projects Portfolio — 3Digit	S&S Topics Portfolio — 3Digit
+Index.html — #bootTitle & #bootSub	Loading S&S Portfolio… / Reading S&S Projects Database and milestones	Loading S&S Topics Portfolio… / Reading Master Sheet and milestones
+Index.html — Cartes KPI 1 et KPI 4	Displayed Projects / Validated Projects	Displayed Topics / Validated Topics
+Index.html — #searchInput placeholder	Search ID, name, manager, 3Digit…	Search ID, topic, type, manager, 3Digit…
+Index.html — #emptyState	No projects match the selected filters.	No topics match the selected filters.
+Index.html — #pmTitle (HTML initial)	Project Details	Topic Details
+Index.html — runInitialLiveSync()	'The inspected project was moved or removed in the Master Sheet.'	'The inspected topic was moved or removed in the Master Sheet.'
+Index.html — renderContextBanner() (bouton)	+ Add Project (aux 2 endroits : syncing & live)	+ Add Topic
+Index.html — renderContextBanner() (erreur)	'...unlock project creation and editing.'	'...unlock topic creation and editing.'
+Index.html — renderContextBanner() (titre)	'Active Working Database (Projects Tab) • Verified Live'	'Active Working Database (Topics Tab) • Verified Live'
+Index.html — renderContextBanner() (descriptions)	'...Other projects open...' / '...click any project to inspect...'	'...Other topics open...' / '...click any topic to inspect...'
+Index.html — renderTableHeader()	Project	Topic (précédé de la nouvelle colonne Type)
+Index.html — applyFiltersAndRender()	title="Duplicate this project" / ' project(s)'	title="Duplicate this topic" / ' topic(s)'
+Index.html — openCreateProjectModal() & duplicate*	'...before creating a project.' / '...create projects in this scope.' (×3)	'...before creating a topic.' / '...create topics in this scope.'
+Index.html — buildAndOpenProjectModal()	'Create Duplicated Project' / 'Create a New Project' / 'Create Project' / 'Duplicate this project'	'Create Duplicated Topic' / 'Create a New Topic' / 'Create Topic' / 'Duplicate this topic'
+Index.html — submitProjectForm()	'Please enter the project name...' / 'Project saved.'	'Please enter the topic name...' / 'Topic saved.'
+Index.html — triggerMilestoneAction()	'...with a fresh copy of the Projects tab?'	'...with a fresh copy of the Topics tab?'
+
+(Note : dans APP_CONFIG.MILESTONES, le sous-titre 'February • Call For Proj.' du jalon FC1 correspond au nom du processus budgétaire ; le laisser tel quel sauf demande explicite de l'équipe métier).
+
+FICHIER 3 : Styles.html
+Étape 3.1 — Adapter les colonnes figées au scroll horizontal (passage de 2 à 3 colonnes sticky)
+
+En CSS, pour que 3 colonnes côte à côte restent figées (position: sticky) sans se chevaucher lors du scroll horizontal vers les années 2026–2032, la propriété left de chaque colonne doit correspondre exactement à la somme des largeurs fixes des colonnes précédentes (104px + 132px = 236px).
+
+Dans la section /* 6. MAIN DATA TABLE */ de Styles.html, remplacer les règles .sticky-col-1 et .sticky-col-2 par :
+
+Colonne 1 (ID — .sticky-col-1) :
+
+position: sticky; left: 0; z-index: 12; width: 104px; min-width: 104px; max-width: 104px; background: inherit;
+
+Colonne 2 (Type — .sticky-col-2) :
+
+position: sticky; left: 104px; z-index: 12; width: 132px; min-width: 132px; max-width: 132px; background: inherit; (sans border-right)
+
+Colonne 3 (Topic — .sticky-col-3) :
+
+position: sticky; left: 236px; z-index: 12; min-width: 250px; max-width: 330px; background: inherit; border-right: 1px solid var(--border-subtle);
+
+Appliquer z-index: 20; background: var(--bg-header-cell); sur .data-table thead th.sticky-col-1, .sticky-col-2 et .sticky-col-3.
+
+Appliquer z-index: 18; background: var(--bg-header-cell); sur .data-table tfoot tr.totals-row td.sticky-col-1, .sticky-col-2 et .sticky-col-3.
+
+Étape 3.2 — Ajouter les classes de couleurs pour Topic type et aligner les icônes du filtre
+
+Dans la section /* 7. SMART CHIPS */ et /* 5. TOOLBAR & FILTERS */ de Styles.html :
+
+Badges du tableau (.chip-type) :
+
+.chip-type { gap: 5px; font-weight: 600; }
+
+.chip-type svg { flex-shrink: 0; }
+
+Project (Bleu) : .chip-type-project { background: var(--brand-blue-soft); color: var(--brand-blue); border-color: var(--brand-blue-border); }
+
+Operational (Violet) : .chip-type-ops { background: var(--purple-soft); color: var(--purple-text); border-color: var(--purple-border); }
+
+4 palettes secondaires pour d'éventuels types futurs (choisies hors Vert/Ambre/Rouge pour ne pas être confondues avec la colonne Status) :
+
+.chip-type-alt-1 (Teal) : background: #E4F7F5; color: #0F6B63; border-color: #99DFD8;
+
+.chip-type-alt-2 (Indigo) : background: #EEF0FF; color: #3730A3; border-color: #C7D2FE;
+
+.chip-type-alt-3 (Ardoise) : background: #F1F5F9; color: #334155; border-color: #CBD5E1;
+
+.chip-type-alt-4 (Cyan) : background: #E0F2FE; color: #0369A1; border-color: #BAE6FD;
+
+Icônes dans le menu déroulant .cselect-menu et le bouton .cselect-btn :
+
+Passer .cselect-btn-label et .cselect-item-text en display: inline-flex; align-items: center; gap: 6px; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;.
+
+Créer .cselect-type-ico { display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0; } et décliner les couleurs d'icônes .type-ico-project { color: var(--brand-blue); }, .type-ico-ops { color: var(--purple-text); }, .type-ico-alt-1 { color: #0F6B63; }, .type-ico-alt-2 { color: #3730A3; }, .type-ico-alt-3 { color: #334155; }, .type-ico-alt-4 { color: #0369A1; }.
+
+3. Contrat de structure du Google Sheet (Référentiel d'invariants)
+Une fois ce code en place, voici les règles exactes régissant le Google Sheet maître (à conserver dans la documentation projet et à partager avec les administrateurs du Sheet) :
+
+Élément du Google Sheet	Ce qui est autorisé sans toucher au code	Règle impérative (le non-respect nécessite une modif du code)
+Onglet principal	Renommer l'onglet S&S Projects Database (ex. en S&S Topics Database ou Topics) directement sur l'onglet existant.	Ne pas supprimer l'onglet pour en recréer un nouveau sous un nom hors liste d'alias (gid=1419181878 serait perdu).
+Onglets système	Aucune modification manuelle requise.	Conserver les onglets cachés _SYS_SNAPSHOTS et _SYS_USERS intacts.
+Structure verticale (Lignes 1 à 5)	Modifier les formules de totaux en ligne 1 ; fusionner horizontalement des catégories en lignes 2 et 3.	Ligne 1 = Totaux/Notes • Ligne 2 = Catégories L1 • Ligne 3 = Sous-catégories L2 • Ligne 4 = Titres de colonnes (sans fusion horizontale) • Ligne 5+ = Données (sans sous-totaux intercalés).
+Ordre & Ajout de colonnes	Insérer, déplacer ou supprimer n'importe quelle colonne métier n'importe où (même avant la colonne A) ; renommer les colonnes restantes de Project... vers Topic....	Cliquer sur ↻ Refresh dans l'app après modification. (Contrainte externe Sheet ligne 1 : garder Link One Pager et Link Business Case tout à droite pour la consolidation ESV).
+Colonnes "Pivots" (Ligne 4)	Déplacer librement leur position ou basculer leur nom entre Project... et Topic....	Garder un intitulé reconnu par ROLE_MATCHERS pour : Topic ID S&S, Topic type, Topic Name, Dpt Owner 3D, Dpt Owner, Forum, Internal status..., Funding Level 1, Funding Level 2, SCORE /100, Score Priority, Topic description, Project/Topic Manager, Focal point, Group.
+Valeurs de Topic type	Ajouter un 3e, 4e ou 5e type dans la validation de données du Sheet (il aura automatiquement une icône et une couleur dans le tableau et le filtre).	Pour personnaliser le dessin SVG précis d'un futur 3e type, l'ajouter dans getTopicTypeVisual().
+Colonnes financières (k€)	Ajouter de nouvelles années budgétaires jusqu'en 2035.	Ligne 2 doit contenir BUDGET ou REQUESTED + Ligne 3 ou 4 l'année (2026–2035) + Ligne 4 un mot-clé métrique (OPEX, CAPEX SDP, CAPEX IM, Saving, Revenue, RC, Actual, Commitment).
+Listes déroulantes & Formules	Modifier les choix d'une liste déroulante (jusqu'à 200 options max).	Toute règle de validation de données doit être appliquée sur la ligne 5. Toute colonne à formule auto (=...) doit être présente sur au moins 75 % des 60 premières lignes remplies.
+
+4. Procédure de déploiement Apps Script & Recette QA
+Depuis l'environnement navigateur standard de l'éditeur Google Apps Script, le développeur devra suivre cette séquence précise :
+
+Intégration et sauvegarde : Coller les modifications dans Code.gs, Index.html et Styles.html, puis enregistrer (Ctrl+S) en vérifiant l'absence d'erreur de syntaxe.
+
+Test sur l'URL /dev : Ouvrir le déploiement de test (Déployer > Tester les déploiements) et valider les 7 points de contrôle suivants :
+
+Affichage ligne : La colonne ID affiche ES-0001, la colonne Type affiche le badge bleu [icône] Project (et violet [icône] Operational sur les lignes concernées), et la colonne Topic affiche bien le vrai nom du sujet (Tiger - GFE dump import functionality, etc.).
+
+Scroll horizontal : Faire défiler le tableau vers la droite jusqu'à 2032 (k€) et TOTAL ; vérifier que ID, Type et Topic restent figés sans espace transparent ni chevauchement dans l'en-tête, les lignes et la barre TOTAL du bas.
+
+Filtre Type et Reset : Ouvrir le menu All Types ; vérifier que chaque option affiche son [icône colorée] texte, que la sélection filtre bien le tableau, affiche l'icône dans le bouton actif, incrémente ↺ Reset filters (1) et se réinitialise au clic sur Reset.
+
+Tri : Cliquer sur l'en-tête Type puis Topic pour vérifier l'ordre croissant/décroissant.
+
+Duplication (⧉ Duplicate) : Cliquer sur ⧉ Duplicate sur une ligne ; vérifier dans la modale que Topic type a conservé Project (ou Operational) et que seul Topic Name commence par Copy of ....
+
+Création & Édition : Créer un topic test via + Add Topic (vérifier que Topic Name, Topic type et Dpt Owner 3D sont bien contrôlés et écrits dans les bonnes colonnes du Sheet), puis modifier un champ sur ce topic test.
+
+Terminologie globale : Vérifier qu'aucune mention résiduelle de "Project(s)" ne subsiste dans les titres de l'interface, boutons, KPIs ou notifications (hors noms de champs natifs du Sheet à l'intérieur de la modale comme Project Manager).
+
+Publication en production (/exec) : Aller dans Déployer > Gérer les déploiements, cliquer sur l'icône crayon du déploiement Web App existant, choisir Version : Nouvelle version, puis cliquer sur Déployer (ne pas créer un "Nouveau déploiement" afin de conserver la même URL partagée aux utilisateurs).
