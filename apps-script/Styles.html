@@ -318,19 +318,24 @@
   .btn-reset-filters.is-active:hover:not(:disabled) { background: #FAD2CF; }
   #btnGridEdit.is-on { background: var(--brand-blue); color: #fff; border-color: var(--brand-blue); }
   .grid-edit-bar {
-    display: flex; justify-content: space-between; align-items: center; gap: 12px;
+    display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 12px;
     padding: 8px 14px; background: #E8F1FF; color: #1D4E89; font-size: 12.5px;
     border-bottom: 1px solid #D3E2F7;
   }
   .grid-edit-status { font-weight: 650; white-space: nowrap; }
+  .grid-edit-actions { display: flex; align-items: center; gap: 8px; flex-shrink: 0; }
   .grid-input {
     width: 100%; height: 30px; box-sizing: border-box; border: 1px solid #C5CED9; border-radius: 6px;
     padding: 0 8px; font: inherit; font-size: 12.5px; background: #fff; color: var(--text-primary);
   }
   .grid-input.is-num { text-align: right; font-family: var(--font-mono); }
   .grid-input:focus { outline: 2px solid var(--brand-blue); border-color: var(--brand-blue); }
-  .grid-pair { display: flex; flex-direction: column; gap: 4px; }
+  .grid-input.is-dirty { border-color: #E8A317; background: #FFF8E8; }
+  .grid-pair, .grid-stack { display: flex; flex-direction: column; gap: 4px; min-width: 96px; }
+  .grid-field { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+  .grid-metric { font-size: 10px; font-weight: 650; letter-spacing: 0.02em; color: var(--text-muted); text-align: left; line-height: 1.1; }
   td.is-saving .grid-input { border-color: var(--amber-border); }
+  .data-table.is-grid-edit td.num-col { min-width: 108px; }
   button.id-badge { cursor: pointer; }
   button.id-badge:hover { border-color: var(--brand-blue); color: var(--brand-blue); }
   .data-table.is-grid-edit tbody tr.is-grid-row { cursor: default; background: #F8FBFF; }

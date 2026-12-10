@@ -118,6 +118,10 @@ check('Index.html pulls Styles in, and both client scripts parse', () => {
   assert.equal(yearSubcategoryLabel('Opex 2026'), '');
   assert.match(html, /function findNextGridTarget/);
   assert.match(html, /id="btnGridEdit"/);
+  assert.match(html, /id="btnGridSave"/);
+  assert.match(html, /function saveGridEdits/);
+  assert.match(html, /function renderAmountEditors/);
+  assert.equal(html.includes('enqueueGridSave'), false);
   const nextGrid = html.match(/function findNextGridTarget\(cells, r, c, dRow, dCol\) \{[\s\S]*?\n    \}/);
   const yearMetric = html.match(/function yearMetricColumns\(finColsByYear, year, metricMode\) \{[\s\S]*?\n    \}/);
   const yearCols = html.match(/function editableYearColumn\(finColsByYear, year, metricMode\) \{[\s\S]*?\n    \}/);
