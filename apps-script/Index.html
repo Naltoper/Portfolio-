@@ -178,8 +178,12 @@
       <!-- MAIN DATA TABLE -->
       <section class="canvas-table-card">
         <div id="gridEditBar" class="grid-edit-bar" style="display:none;">
-          <span>Table edit — Enter moves down, Shift+Enter up, Tab moves across. Filters and the k€ view stay active.</span>
-          <span id="gridEditStatus" class="grid-edit-status"></span>
+          <span id="gridEditHint">Edits stay in this table until you save them to the sheet. Enter moves down, Shift+Enter up, Tab moves across.</span>
+          <span class="grid-edit-actions">
+            <span id="gridEditStatus" class="grid-edit-status"></span>
+            <button type="button" id="btnGridDiscard" class="btn btn-tonal btn-sm" onclick="discardGridEdits()" disabled>Discard</button>
+            <button type="button" id="btnGridSave" class="btn btn-primary-blue btn-sm" onclick="saveGridEdits()" disabled>Save to sheet</button>
+          </span>
         </div>
         <div class="table-scroll">
           <table class="data-table" id="projectsTable">
@@ -408,10 +412,9 @@
       sort: { key: 'ID', dir: 'asc' },
       searchTimer: null,
       gridEdit: false,
-      gridSeq: 0,
-      gridInflight: 0,
+      gridSaving: false,
+      gridSavedFlash: false,
       gridPending: {},
-      gridQueues: null,
 
       modal: {
         isOpen: false,
@@ -442,8 +445,16 @@
       if (!body || body.dataset.gridBound) return;
       body.dataset.gridBound = '1';
       body.addEventListener('keydown', onTableGridKeyDown);
+      body.addEventListener('input', onTableGridEdit);
+      body.addEventListener('change', onTableGridEdit);
       body.addEventListener('focusout', onTableGridFocusOut);
     })();
+    window.addEventListener('beforeunload', (e) => {
+      if (typeof gridPendingEntries === 'function' && gridPendingEntries().length) {
+        e.preventDefault();
+        e.returnValue = '';
+      }
+    });
 
     function callServer(fnName, payload) {
       return new Promise((resolve, reject) => {
@@ -736,6 +747,7 @@
     }
 
     async function applyDemoScope() {
+      if (blockIfUnsavedGridEdits()) return;
       const role = STATE.demoDraft.role;
       const scopes = Array.from(STATE.demoDraft.scopes);
       if (role === 'EDITOR' && scopes.length === 0) {
@@ -762,6 +774,7 @@
     }
 
     async function resetDemoToRealAdmin() {
+      if (blockIfUnsavedGridEdits()) return;
       setBusy(true, 'Switching back to actual Administrator profile…', '');
       try {
         const res = await callServer('apiSetDemoScope', { active: false, role: 'RESET' });
@@ -870,6 +883,7 @@
       }
 
       if (STATE.activeTabId === tabId && STATE.tabCache[tabId]) return;
+      if (blockIfUnsavedGridEdits()) return;
 
       if (STATE.tabCache[tabId]) {
         STATE.activeTabId = tabId;
@@ -893,6 +907,7 @@
     }
 
     async function refreshCurrentTab() {
+      if (blockIfUnsavedGridEdits()) return;
       STATE.rowLoadSeq += 1;
       STATE.rowsLoading = false;
       const tabId = STATE.activeTabId;
@@ -1381,6 +1396,35 @@
       return matches.length === 1 ? matches[0] : null;
     }
 
+    function buildGridSlotPlan(metricMode) {
+      const cm = STATE.colMap;
+      const plan = {
+        type: -1, name: -1, owner: -1, forum: -1, status: -1, prio: -1, score: -1,
+        actuals: [], commitments: [], years: {}
+      };
+      let next = 0;
+      const take = () => next++;
+      if (cm.type >= 0) plan.type = take();
+      if (cm.name >= 0) plan.name = take();
+      if (cm.owner3d >= 0) plan.owner = take();
+      if (cm.forum >= 0) plan.forum = take();
+      if (cm.status >= 0) plan.status = take();
+      if (cm.scorePrio >= 0) plan.prio = take();
+      if (cm.scoreVal >= 0) plan.score = take();
+      const flowYear = currentCalendarYear();
+      yearMetricColumns(STATE.finColsByYear, flowYear, 'ACTUALS').forEach(col => {
+        plan.actuals.push({ col: col, slot: take() });
+      });
+      yearMetricColumns(STATE.finColsByYear, flowYear, 'COMMITMENTS').forEach(col => {
+        plan.commitments.push({ col: col, slot: take() });
+      });
+      for (let i = 0; i < STATE.years.length; i++) {
+        const year = STATE.years[i];
+        plan.years[year] = yearMetricColumns(STATE.finColsByYear, year, metricMode).map(col => ({ col: col, slot: take() }));
+      }
+      return plan;
+    }
+
     function computeRowYearAmount(rowValues, schema, year, metricMode) {
       let sum = 0, hasAny = false;
       const matches = yearMetricColumns(STATE.finColsByYear, year, metricMode);
@@ -1580,6 +1624,7 @@
 
       const writeUnlocked = isLiveWriteUnlocked();
       const showDupBtn = !payload.isReadOnlyTab && canUserHaveCreatePerm();
+      const slotPlan = buildGridSlotPlan(metricMode);
 
       const rowsHtml = new Array(enriched.length);
       for (let i = 0; i < enriched.length; i++) {
@@ -1594,15 +1639,15 @@
         actualsTotal += item.currentActuals.val;
         commitmentsTotal += item.currentCommitments.val;
         const rowEditable = Boolean(STATE.gridEdit && isEditable && String(r._id || '').trim());
-        const flowCells = renderFlowCell(schema, r, item.currentActuals, 'ACTUALS', rowEditable, payload, allRows, i, 7) +
-          renderFlowCell(schema, r, item.currentCommitments, 'COMMITMENTS', rowEditable, payload, allRows, i, 8);
+        const flowCells = renderAmountEditors(slotPlan.actuals, item.currentActuals, r, rowEditable, payload, allRows, i, 'ACTUALS', '') +
+          renderAmountEditors(slotPlan.commitments, item.currentCommitments, r, rowEditable, payload, allRows, i, 'COMMITMENTS', '');
 
         let yearCells = '';
         for (let yIdx = 0; yIdx < STATE.years.length; yIdx++) {
           const yr = STATE.years[yIdx];
           const cellObj = item.yearAmounts[yr];
           colTotals[yr] += cellObj.val;
-          yearCells += renderYearEditCell(schema, r, yr, cellObj, metricMode, rowEditable, payload, allRows, i, 9 + yIdx);
+          yearCells += renderAmountEditors(slotPlan.years[yr] || [], cellObj, r, rowEditable, payload, allRows, i, '', yr);
         }
 
         grandTotal += item.rowTotal;
@@ -1619,12 +1664,12 @@
         rowsHtml[i] =
           '<tr data-row-id="' + escAttr(gridRowDomId(r)) + '" class="' + rowCls + '"' + rowClick + '>' +
             '<td class="sticky-col-1">' + renderGridIdCell(r, i, rowEditable) + '</td>' +
-            '<td class="sticky-col-2">' + renderGridOrStatic(schema[cm.type], r, v[cm.type], rowEditable, payload, allRows, i, 0, renderTopicTypeBadge(cm.type >= 0 ? v[cm.type] : '')) + '</td>' +
-            '<td class="sticky-col-3">' + renderGridNameCell(schema, cm, r, v, nameStr, subParts, dupBtnHtml, rowEditable, payload, allRows, i) + '</td>' +
-            '<td>' + renderGridOrStatic(schema[cm.owner3d], r, v[cm.owner3d], rowEditable, payload, allRows, i, 2, (r._3d ? '<span class="chip chip-3d">' + escHtml(r._3d) + '</span>' : '<span class="num-zero">—</span>')) + '</td>' +
-            '<td>' + renderGridOrStatic(schema[cm.forum], r, cm.forum >= 0 ? v[cm.forum] : '', rowEditable, payload, allRows, i, 3, (cm.forum >= 0 && v[cm.forum] ? '<span class="chip chip-neutral">' + escHtml(v[cm.forum]) + '</span>' : '<span class="num-zero">—</span>')) + '</td>' +
-            '<td>' + renderGridOrStatic(schema[cm.status], r, cm.status >= 0 ? v[cm.status] : '', rowEditable, payload, allRows, i, 4, renderStatusChip(cm.status >= 0 ? String(v[cm.status] || '') : '')) + '</td>' +
-            '<td class="score-col">' + renderGridScoreCell(schema, cm, r, v, rowEditable, payload, allRows, i) + '</td>' +
+            '<td class="sticky-col-2">' + renderGridOrStatic(schema[cm.type], r, cm.type >= 0 ? v[cm.type] : '', rowEditable, payload, allRows, i, slotPlan.type, renderTopicTypeBadge(cm.type >= 0 ? v[cm.type] : '')) + '</td>' +
+            '<td class="sticky-col-3">' + renderGridNameCell(schema, cm, r, v, nameStr, subParts, dupBtnHtml, rowEditable, payload, allRows, i, slotPlan.name) + '</td>' +
+            '<td>' + renderGridOrStatic(schema[cm.owner3d], r, cm.owner3d >= 0 ? v[cm.owner3d] : '', rowEditable, payload, allRows, i, slotPlan.owner, (r._3d ? '<span class="chip chip-3d">' + escHtml(r._3d) + '</span>' : '<span class="num-zero">—</span>')) + '</td>' +
+            '<td>' + renderGridOrStatic(schema[cm.forum], r, cm.forum >= 0 ? v[cm.forum] : '', rowEditable, payload, allRows, i, slotPlan.forum, (cm.forum >= 0 && v[cm.forum] ? '<span class="chip chip-neutral">' + escHtml(v[cm.forum]) + '</span>' : '<span class="num-zero">—</span>')) + '</td>' +
+            '<td>' + renderGridOrStatic(schema[cm.status], r, cm.status >= 0 ? v[cm.status] : '', rowEditable, payload, allRows, i, slotPlan.status, renderStatusChip(cm.status >= 0 ? String(v[cm.status] || '') : '')) + '</td>' +
+            '<td class="score-col">' + renderGridScoreCell(schema, cm, r, v, rowEditable, payload, allRows, i, slotPlan) + '</td>' +
             flowCells +
             yearCells +
             '<td class="num-col num-total-col" data-total-cell>' + totalCell + '</td>' +
@@ -1708,10 +1753,11 @@
       return mergeChoiceLabels(col.options || [], cur ? [cur] : []);
     }
 
-    function renderGridControl(col, rawValue, payload, rows, gridR, gridC) {
+    function renderGridControl(col, rawValue, payload, rows, gridR, gridC, row) {
       const value = rawValue == null ? '' : String(rawValue);
       const kind = gridControlKind(col);
-      const attrs = ' class="grid-input' + (kind === 'number' ? ' is-num' : '') + '"' +
+      const dirty = (row && STATE.gridPending[gridPendingKey(row._id, col.idx)]) ? ' is-dirty' : '';
+      const attrs = ' class="grid-input' + (kind === 'number' ? ' is-num' : '') + dirty + '"' +
         ' data-grid-r="' + gridR + '" data-grid-c="' + gridC + '" data-col-idx="' + col.idx + '"' +
         ' autocomplete="off" spellcheck="false"';
       if (kind === 'select') {
@@ -1727,9 +1773,13 @@
       return '<input type="text"' + mode + attrs + ' value="' + escAttr(value) + '">';
     }
 
+    function gridCanEditCol(col, row, rowEditable) {
+      return Boolean(rowEditable && col && !col.isPrimaryKey && !col.isSnapshotReadOnly && !rowHasFormula(row, col));
+    }
+
     function renderGridOrStatic(col, row, raw, rowEditable, payload, rows, gridR, slot, fallback) {
-      if (!rowEditable || !col || col.isPrimaryKey || col.isSnapshotReadOnly || rowHasFormula(row, col)) return fallback;
-      return renderGridControl(col, raw, payload, rows, gridR, slot);
+      if (!gridCanEditCol(col, row, rowEditable) || slot < 0) return fallback;
+      return renderGridControl(col, raw, payload, rows, gridR, slot, row);
     }
 
     function renderGridIdCell(row, index, rowEditable) {
@@ -1737,9 +1787,9 @@
       return '<button type="button" class="id-badge id-open" title="Open the full topic" onclick="event.stopPropagation(); openProjectRowModal(' + index + ')">' + escHtml(row._id) + '</button>';
     }
 
-    function renderGridNameCell(schema, cm, row, values, nameStr, subParts, dupBtnHtml, rowEditable, payload, rows, gridR) {
+    function renderGridNameCell(schema, cm, row, values, nameStr, subParts, dupBtnHtml, rowEditable, payload, rows, gridR, slot) {
       const col = cm.name >= 0 ? schema[cm.name] : null;
-      const main = renderGridOrStatic(col, row, cm.name >= 0 ? values[cm.name] : '', rowEditable, payload, rows, gridR, 1,
+      const main = renderGridOrStatic(col, row, cm.name >= 0 ? values[cm.name] : '', rowEditable, payload, rows, gridR, slot,
         '<div class="proj-name-main" title="' + escAttr(nameStr) + '">' + escHtml(nameStr) + '</div>');
       return '<div style="display:flex; align-items:center; justify-content:space-between; gap:8px;">' +
         '<div style="min-width:0; flex:1;">' + main +
@@ -1747,42 +1797,53 @@
         '</div>' + dupBtnHtml + '</div>';
     }
 
-    function renderGridScoreCell(schema, cm, row, values, rowEditable, payload, rows, gridR) {
+    function renderGridScoreCell(schema, cm, row, values, rowEditable, payload, rows, gridR, slotPlan) {
       const prioCol = cm.scorePrio >= 0 ? schema[cm.scorePrio] : null;
       const scoreCol = cm.scoreVal >= 0 ? schema[cm.scoreVal] : null;
       const badge = renderScoreBadge(cm.scorePrio >= 0 ? String(values[cm.scorePrio] || '') : '', cm.scoreVal >= 0 ? values[cm.scoreVal] : '');
-      if (!rowEditable) return badge;
+      const prioEdit = gridCanEditCol(prioCol, row, rowEditable);
+      const scoreEdit = gridCanEditCol(scoreCol, row, rowEditable);
+      if (!prioEdit && !scoreEdit) return badge;
       const parts = [];
-      if (prioCol && !prioCol.isSnapshotReadOnly && !rowHasFormula(row, prioCol)) {
-        parts.push(renderGridControl(prioCol, values[cm.scorePrio], payload, rows, gridR, 5));
-      }
-      if (scoreCol && !scoreCol.isPrimaryKey && !scoreCol.isSnapshotReadOnly && !rowHasFormula(row, scoreCol)) {
-        parts.push(renderGridControl(scoreCol, values[cm.scoreVal], payload, rows, gridR, 6));
-      }
-      if (!parts.length) return badge;
+      if (prioEdit) parts.push(renderGridControl(prioCol, values[cm.scorePrio], payload, rows, gridR, slotPlan.prio, row));
+      if (scoreEdit) parts.push(renderGridControl(scoreCol, values[cm.scoreVal], payload, rows, gridR, slotPlan.score, row));
       return '<div class="grid-pair">' + parts.join('') + '</div>';
     }
 
-    function renderMetricEditCell(col, cellObj, row, rowEditable, payload, rows, gridR, slot, flowKey, year, severalColumns) {
-      const editable = Boolean(rowEditable && col && !col.isSnapshotReadOnly && !rowHasFormula(row, col));
-      const title = (severalColumns && rowEditable && !editable) ? ' title="This amount adds several columns. Switch the k€ view to a single metric to type it."' : '';
+    function gridMetricLabel(col) {
+      const names = {
+        OPEX: 'OPEX',
+        CAPEX_SDP: 'CAPEX SDP',
+        CAPEX_IM: 'CAPEX IM',
+        SAVINGS: 'Savings',
+        REVENUES: 'Revenues',
+        RC: 'RC',
+        ACTUALS: 'Actuals',
+        COMMITMENTS: 'Commitments'
+      };
+      if (col && col.finMetric && names[col.finMetric]) return names[col.finMetric];
+      return (col && col.label) || '';
+    }
+
+    function renderAmountEditors(entries, cellObj, row, rowEditable, payload, rows, gridR, flowKey, year) {
       const marker = flowKey ? ' data-flow="' + flowKey + '"' : (year ? ' data-year="' + year + '"' : '');
-      const inner = editable
-        ? renderGridControl(col, row.v[col.idx], payload, rows, gridR, slot)
-        : amountInner(cellObj);
-      return '<td class="num-col"' + marker + title + '>' + inner + '</td>';
-    }
-
-    function renderFlowCell(schema, row, cellObj, metricMode, rowEditable, payload, rows, gridR, slot) {
-      const matches = yearMetricColumns(STATE.finColsByYear, currentCalendarYear(), metricMode);
-      const col = matches.length === 1 ? matches[0] : null;
-      return renderMetricEditCell(col, cellObj, row, rowEditable, payload, rows, gridR, slot, metricMode, '', matches.length > 1);
-    }
-
-    function renderYearEditCell(schema, row, year, cellObj, metricMode, rowEditable, payload, rows, gridR, slot) {
-      const matches = yearMetricColumns(STATE.finColsByYear, year, metricMode);
-      const col = matches.length === 1 ? matches[0] : null;
-      return renderMetricEditCell(col, cellObj, row, rowEditable, payload, rows, gridR, slot, '', year, matches.length > 1);
+      const editable = [];
+      for (let i = 0; i < entries.length; i++) {
+        if (gridCanEditCol(entries[i].col, row, rowEditable)) editable.push(entries[i]);
+      }
+      if (!editable.length) {
+        const title = (entries.length && rowEditable) ? ' title="Calculated by a formula on the sheet."' : '';
+        return '<td class="num-col"' + marker + title + '>' + amountInner(cellObj) + '</td>';
+      }
+      const showLabel = entries.length > 1;
+      const fields = editable.map(entry => {
+        const label = showLabel ? '<span class="grid-metric">' + escHtml(gridMetricLabel(entry.col)) + '</span>' : '';
+        return '<label class="grid-field">' + label +
+          renderGridControl(entry.col, row.v[entry.col.idx], payload, rows, gridR, entry.slot, row) +
+          '</label>';
+      }).join('');
+      const inner = editable.length > 1 ? '<div class="grid-stack">' + fields + '</div>' : fields;
+      return '<td class="num-col"' + marker + '>' + inner + '</td>';
     }
 
     function syncGridEditButton() {
@@ -1798,11 +1859,12 @@
         btn.classList.toggle('is-on', Boolean(STATE.gridEdit));
         btn.textContent = STATE.gridEdit ? 'Done' : 'Edit table';
         btn.title = isLiveWriteUnlocked()
-          ? 'Edit the visible cells. Enter moves down, Tab moves across.'
+          ? 'Edit every visible column on each row you can change. Enter moves down. Save writes the sheet.'
           : 'Locked until Master Sheet synchronization completes';
       }
       if (bar) bar.style.display = STATE.gridEdit ? 'flex' : 'none';
       if (table) table.classList.toggle('is-grid-edit', Boolean(STATE.gridEdit));
+      refreshGridEditChrome();
     }
 
     function toggleGridEdit() {
@@ -1812,46 +1874,91 @@
         showToast('Table editing unlocks when Master Sheet verification finishes.', 'info');
         return;
       }
+      if (STATE.gridEdit && gridPendingEntries().length) {
+        showToast('Save or discard the table edits before leaving. They are not on the sheet yet.', 'info', 6000);
+        return;
+      }
       commitActiveGridInput(false);
       STATE.gridEdit = !STATE.gridEdit;
+      if (!STATE.gridEdit) STATE.gridSavedFlash = false;
       applyFiltersAndRender();
+    }
+
+    function gridMoveKey(ev) {
+      const el = ev.target;
+      const key = ev.key;
+      if (key === 'Enter') return { dRow: ev.shiftKey ? -1 : 1, dCol: 0 };
+      if (key === 'Tab') return { dRow: 0, dCol: ev.shiftKey ? -1 : 1 };
+      if (el && el.tagName === 'SELECT') return null;
+      if (key === 'ArrowDown') return { dRow: 1, dCol: 0 };
+      if (key === 'ArrowUp') return { dRow: -1, dCol: 0 };
+      if (key !== 'ArrowLeft' && key !== 'ArrowRight') return null;
+      if (el && el.tagName === 'INPUT' && !el.classList.contains('is-num')) {
+        const start = el.selectionStart;
+        const end = el.selectionEnd;
+        if (start == null || end == null || start !== end) return null;
+        if (key === 'ArrowLeft' && start !== 0) return null;
+        if (key === 'ArrowRight' && end !== String(el.value || '').length) return null;
+      }
+      return { dRow: 0, dCol: key === 'ArrowRight' ? 1 : -1 };
+    }
+
+    function focusGridCell(el) {
+      if (!el) return;
+      el.focus();
+      if (el.tagName === 'INPUT' && el.select) el.select();
+      if (el.scrollIntoView) el.scrollIntoView({ block: 'nearest', inline: 'nearest' });
     }
 
     function onTableGridKeyDown(ev) {
       const el = ev.target;
       if (!el || !el.classList || !el.classList.contains('grid-input')) return;
-      if (ev.key !== 'Enter' && ev.key !== 'Tab') return;
+      const move = gridMoveKey(ev);
+      if (!move) return;
       ev.preventDefault();
+      const row = stageGridInput(el, { paint: false, announce: true });
       const inputs = Array.from(document.querySelectorAll('#tableBody .grid-input'));
       const cells = inputs.map(input => ({
         r: Number(input.getAttribute('data-grid-r')),
         c: Number(input.getAttribute('data-grid-c')),
         el: input
       }));
-      const dRow = ev.key === 'Enter' ? (ev.shiftKey ? -1 : 1) : 0;
-      const dCol = ev.key === 'Tab' ? (ev.shiftKey ? -1 : 1) : 0;
-      const target = findNextGridTarget(cells, Number(el.getAttribute('data-grid-r')), Number(el.getAttribute('data-grid-c')), dRow, dCol);
-      if (target && target.el && target.el !== el) {
-        target.el.focus();
-        if (target.el.tagName === 'INPUT' && target.el.select) target.el.select();
-      } else {
-        commitGridInput(el, true);
-      }
+      const target = findNextGridTarget(cells, Number(el.getAttribute('data-grid-r')), Number(el.getAttribute('data-grid-c')), move.dRow, move.dCol);
+      if (target && target.el && target.el !== el) focusGridCell(target.el);
+      if (row) hideRowIfFilteredOut(row);
+      refreshGridSummary();
+    }
+
+    function onTableGridEdit(ev) {
+      const el = ev.target;
+      if (!el || !el.classList || !el.classList.contains('grid-input')) return;
+      stageGridInput(el, { paint: true, announce: false });
     }
 
     function onTableGridFocusOut(ev) {
       const el = ev.target;
       if (!el || !el.classList || !el.classList.contains('grid-input')) return;
-      commitGridInput(el, true);
+      stageGridInput(el, { paint: true, announce: true });
     }
 
     function commitActiveGridInput(paint) {
       const el = document.activeElement;
-      if (el && el.classList && el.classList.contains('grid-input')) commitGridInput(el, paint !== false);
+      if (el && el.classList && el.classList.contains('grid-input')) stageGridInput(el, { paint: paint !== false, announce: true });
     }
 
     function gridPendingKey(rowId, colIdx) {
       return String(rowId) + '|' + colIdx;
+    }
+
+    function gridPendingEntries() {
+      return Object.keys(STATE.gridPending || {});
+    }
+
+    function blockIfUnsavedGridEdits() {
+      commitActiveGridInput(false);
+      if (!gridPendingEntries().length) return false;
+      showToast('Save or discard the table edits first. They are not on the sheet yet.', 'info', 6000);
+      return true;
     }
 
     function setGridStatus(text) {
@@ -1859,40 +1966,74 @@
       if (el) el.textContent = text || '';
     }
 
-    function commitGridInput(el, paint) {
-      if (!el || el.dataset.colIdx == null) return;
+    function refreshGridEditChrome() {
+      const count = gridPendingEntries().length;
+      const saveBtn = document.getElementById('btnGridSave');
+      const discardBtn = document.getElementById('btnGridDiscard');
+      const saving = Boolean(STATE.gridSaving);
+      if (saveBtn) {
+        saveBtn.disabled = saving || count === 0;
+        saveBtn.textContent = saving ? 'Saving…' : 'Save to sheet';
+      }
+      if (discardBtn) discardBtn.disabled = saving || count === 0;
+      if (!STATE.gridEdit) return;
+      if (saving) setGridStatus('Saving to the sheet…');
+      else if (count) setGridStatus(count + ' unsaved edit' + (count === 1 ? '' : 's'));
+      else if (STATE.gridSavedFlash) setGridStatus('Saved to the sheet');
+      else setGridStatus('');
+    }
+
+    function findPayloadRow(payload, rowId) {
+      const rows = (payload && payload.rows) || [];
+      for (let i = 0; i < rows.length; i++) {
+        if (String(rows[i]._id) === String(rowId)) return rows[i];
+      }
+      return null;
+    }
+
+    function stageGridInput(el, opts) {
+      const paint = !opts || opts.paint !== false;
+      const announce = Boolean(opts && opts.announce);
+      if (!el || el.getAttribute('data-col-idx') == null) return null;
       const payload = STATE.tabCache['PROJECTS'] || STATE.tabCache[STATE.activeTabId];
-      if (!payload) return;
-      const schema = payload.schema || [];
+      if (!payload) return null;
       const colIdx = Number(el.getAttribute('data-col-idx'));
-      const col = schema[colIdx];
-      if (!col) return;
+      const col = (payload.schema || [])[colIdx];
+      if (!col) return null;
       const rowId = el.closest('tr') ? el.closest('tr').getAttribute('data-row-id') : '';
       const item = (STATE.filteredRows || []).find(entry => gridRowDomId(entry.row) === rowId);
-      if (!item) return;
-      const row = item.row;
-      const previous = row.v[colIdx] == null ? '' : String(row.v[colIdx]);
+      const row = item ? item.row : findPayloadRow(payload, rowId);
+      if (!row) return null;
+      const key = gridPendingKey(row._id, col.idx);
+      const existing = STATE.gridPending[key];
+      const base = existing ? existing.base : (row.v[colIdx] == null ? '' : String(row.v[colIdx]));
       let next = el.value == null ? '' : String(el.value);
-      if (col.role === 'NAME' && !next.trim()) {
-        el.value = previous;
-        showToast('Topic name cannot be empty.', 'error');
-        return;
-      }
-      if (next === previous) return;
       if (col.is3DigitKey) next = next.trim().toUpperCase();
-      const seq = ++STATE.gridSeq;
-      STATE.gridPending[gridPendingKey(row._id, col.idx)] = { seq: seq, value: next, base: previous };
-      row.v[colIdx] = next;
-      if (col.is3DigitKey) row._3d = next;
-      const cell = el.closest('td');
-      if (cell) cell.classList.add('is-saving');
-      enqueueGridSave(row._id, function () {
-        return saveGridCell(row, col, next, previous, seq);
-      });
-      if (paint !== false) {
+      if (col.role === 'NAME' && !next.trim()) {
+        if (announce) {
+          const restore = existing ? existing.value : base;
+          el.value = restore == null ? '' : String(restore);
+          if (!opts || opts.toastEmpty !== false) showToast('Topic name cannot be empty.', 'error');
+        }
+        return row;
+      }
+      if (next === String(base)) {
+        if (existing) delete STATE.gridPending[key];
+        row.v[colIdx] = base;
+        if (col.is3DigitKey) row._3d = String(base || '').trim().toUpperCase();
+        el.classList.remove('is-dirty');
+      } else {
+        STATE.gridPending[key] = { value: next, base: String(base) };
+        row.v[colIdx] = next;
+        if (col.is3DigitKey) row._3d = next;
+        el.classList.add('is-dirty');
+      }
+      refreshGridEditChrome();
+      if (paint) {
         hideRowIfFilteredOut(row);
         refreshGridSummary();
       }
+      return row;
     }
 
     function hideRowIfFilteredOut(row) {
@@ -1903,18 +2044,24 @@
       if (tr) tr.remove();
     }
 
-    function enqueueGridSave(rowId, task) {
-      if (!STATE.gridQueues) STATE.gridQueues = new Map();
-      const prev = STATE.gridQueues.get(rowId) || Promise.resolve();
-      const next = prev.then(task, task);
-      STATE.gridQueues.set(rowId, next.then(function () {}, function () {}));
-      return next;
-    }
-
     function gridInputEl(row, colIdx) {
       const tr = document.querySelector('#tableBody tr[data-row-id="' + cssEscape(gridRowDomId(row)) + '"]');
       if (!tr) return null;
       return tr.querySelector('.grid-input[data-col-idx="' + colIdx + '"]');
+    }
+
+    function syncInputsFromRow(row) {
+      const tr = document.querySelector('#tableBody tr[data-row-id="' + cssEscape(gridRowDomId(row)) + '"]');
+      if (!tr) return;
+      const inputs = tr.querySelectorAll('.grid-input');
+      for (let i = 0; i < inputs.length; i++) {
+        const input = inputs[i];
+        const colIdx = Number(input.getAttribute('data-col-idx'));
+        const pending = STATE.gridPending[gridPendingKey(row._id, colIdx)];
+        input.classList.toggle('is-dirty', Boolean(pending));
+        if (document.activeElement === input) continue;
+        input.value = row.v[colIdx] == null ? '' : String(row.v[colIdx]);
+      }
     }
 
     function absorbSavedRow(local, fresh) {
@@ -1934,61 +2081,134 @@
       local._3d = pendingOwner ? String(pendingOwner.value || '').trim().toUpperCase() : fresh._3d;
     }
 
-    async function saveGridCell(row, col, next, base, seq) {
+    function discardGridEdits() {
+      if (STATE.gridSaving) return;
       const payload = STATE.tabCache['PROJECTS'];
       if (!payload) return;
-      STATE.gridInflight += 1;
-      setGridStatus('Saving…');
-      const valuesByKey = {};
-      const baseValuesByKey = {};
-      valuesByKey[col.key] = next;
-      baseValuesByKey[col.key] = base;
-      try {
-        const res = await callServer('apiSaveProject', {
-          mode: 'UPDATE',
-          projectId: row._id,
-          rowHint: row._row,
-          expectedHeaderSig: payload.headerSig || '',
-          valuesByKey: valuesByKey,
-          baseValuesByKey: baseValuesByKey
-        });
-        if (res.headerSig) payload.headerSig = res.headerSig;
-        const key = gridPendingKey(row._id, col.idx);
-        if (STATE.gridPending[key] && STATE.gridPending[key].seq === seq) delete STATE.gridPending[key];
-        if (res.projectRow) absorbSavedRow(row, res.projectRow);
-        if (res.projectRow && res.projectRow._3d && payload.distinct3Digits && payload.distinct3Digits.indexOf(res.projectRow._3d) === -1) {
-          payload.distinct3Digits.push(res.projectRow._3d);
-          payload.distinct3Digits.sort();
-        }
-        refreshGridSummary();
-      } catch (err) {
-        const msg = err.message || String(err);
-        const key = gridPendingKey(row._id, col.idx);
+      const schema = payload.schema || [];
+      gridPendingEntries().forEach(key => {
+        const sep = key.lastIndexOf('|');
+        const row = findPayloadRow(payload, key.slice(0, sep));
         const pending = STATE.gridPending[key];
-        if (!pending || pending.seq === seq) {
-          delete STATE.gridPending[key];
-          const input = gridInputEl(row, col.idx);
-          const keepTyping = input && document.activeElement === input && input.value !== String(next);
-          row.v[col.idx] = base;
-          if (col.is3DigitKey) row._3d = String(base || '').trim().toUpperCase();
-          if (input && !keepTyping) input.value = base == null ? '' : String(base);
-          refreshGridSummary();
-        }
-        if (msg.indexOf('columns were modified') !== -1) {
-          STATE.isLiveSynced = false;
-          STATE.liveSyncError = 'Master Sheet columns changed — click Refresh';
-          STATE.gridEdit = false;
-          renderContextBanner(payload);
-          applyFiltersAndRender();
-        }
-        showToast(msg, 'error', 7000);
-      } finally {
-        STATE.gridInflight = Math.max(0, STATE.gridInflight - 1);
-        setGridStatus(STATE.gridInflight ? 'Saving…' : 'Saved');
-        const input = gridInputEl(row, col.idx);
-        const cell = input && input.closest('td');
-        if (cell) cell.classList.remove('is-saving');
+        const colIdx = Number(key.slice(sep + 1));
+        if (!row || !pending) return;
+        row.v[colIdx] = pending.base;
+        const col = schema[colIdx];
+        if (col && col.is3DigitKey) row._3d = String(pending.base || '').trim().toUpperCase();
+      });
+      STATE.gridPending = {};
+      STATE.gridSavedFlash = false;
+      applyFiltersAndRender();
+      showToast('Table edits discarded.', 'info');
+    }
+
+    async function saveGridEdits() {
+      if (STATE.gridSaving) return;
+      const active = document.activeElement;
+      if (active && active.classList && active.classList.contains('grid-input')) {
+        stageGridInput(active, { paint: false, announce: true, toastEmpty: false });
       }
+      const payload = STATE.tabCache['PROJECTS'];
+      if (!payload) return;
+      const schema = payload.schema || [];
+      const keys = gridPendingEntries();
+      if (!keys.length) {
+        showToast('No edits to save.', 'info');
+        return;
+      }
+
+      const byRow = new Map();
+      for (let i = 0; i < keys.length; i++) {
+        const sep = keys[i].lastIndexOf('|');
+        const rowId = keys[i].slice(0, sep);
+        const colIdx = Number(keys[i].slice(sep + 1));
+        const pending = STATE.gridPending[keys[i]];
+        const col = schema[colIdx];
+        const row = findPayloadRow(payload, rowId);
+        if (!col || !row || !pending) continue;
+        if (col.role === 'NAME' && !String(pending.value || '').trim()) {
+          const input = gridInputEl(row, col.idx);
+          if (input) focusGridCell(input);
+          showToast('Topic name cannot be empty.', 'error');
+          return;
+        }
+        if (!byRow.has(rowId)) byRow.set(rowId, { row: row, edits: [] });
+        byRow.get(rowId).edits.push({ key: keys[i], col: col, value: pending.value, base: pending.base });
+      }
+
+      const groups = Array.from(byRow.values());
+      if (!groups.length) return;
+      STATE.gridSaving = true;
+      STATE.gridSavedFlash = false;
+      refreshGridEditChrome();
+      let savedRows = 0;
+      let failed = 0;
+      let firstError = '';
+
+      for (let g = 0; g < groups.length; g++) {
+        const group = groups[g];
+        const valuesByKey = {};
+        const baseValuesByKey = {};
+        for (let e = 0; e < group.edits.length; e++) {
+          valuesByKey[group.edits[e].col.key] = group.edits[e].value;
+          baseValuesByKey[group.edits[e].col.key] = group.edits[e].base;
+        }
+        setGridStatus('Saving to the sheet… ' + (g + 1) + ' / ' + groups.length);
+        const savingCells = group.edits.map(edit => gridInputEl(group.row, edit.col.idx)).filter(Boolean);
+        savingCells.forEach(input => {
+          const cell = input.closest('td');
+          if (cell) cell.classList.add('is-saving');
+        });
+        try {
+          const res = await callServer('apiSaveProject', {
+            mode: 'UPDATE',
+            projectId: group.row._id,
+            rowHint: group.row._row,
+            expectedHeaderSig: payload.headerSig || '',
+            valuesByKey: valuesByKey,
+            baseValuesByKey: baseValuesByKey
+          });
+          if (res.headerSig) payload.headerSig = res.headerSig;
+          for (let e = 0; e < group.edits.length; e++) {
+            const edit = group.edits[e];
+            const pending = STATE.gridPending[edit.key];
+            if (pending && String(pending.value) === String(edit.value)) delete STATE.gridPending[edit.key];
+            else if (pending) pending.base = edit.value;
+          }
+          if (res.projectRow) absorbSavedRow(group.row, res.projectRow);
+          if (res.projectRow && res.projectRow._3d && payload.distinct3Digits && payload.distinct3Digits.indexOf(res.projectRow._3d) === -1) {
+            payload.distinct3Digits.push(res.projectRow._3d);
+            payload.distinct3Digits.sort();
+          }
+          syncInputsFromRow(group.row);
+          savedRows += 1;
+        } catch (err) {
+          failed += 1;
+          const msg = err.message || String(err);
+          if (!firstError) firstError = msg;
+          if (msg.indexOf('columns were modified') !== -1) {
+            STATE.gridPending = {};
+            STATE.isLiveSynced = false;
+            STATE.liveSyncError = 'Master Sheet columns changed — click Refresh';
+            STATE.gridEdit = false;
+            renderContextBanner(payload);
+            break;
+          }
+        } finally {
+          savingCells.forEach(input => {
+            const cell = input.closest('td');
+            if (cell) cell.classList.remove('is-saving');
+          });
+        }
+      }
+
+      STATE.gridSaving = false;
+      STATE.gridSavedFlash = failed === 0 && savedRows > 0;
+      refreshGridEditChrome();
+      if (failed && firstError && firstError.indexOf('columns were modified') !== -1) applyFiltersAndRender();
+      else refreshGridSummary();
+      if (failed) showToast(firstError || 'Some edits were not saved to the sheet.', 'error', 8000);
+      else showToast(savedRows + ' topic' + (savedRows === 1 ? '' : 's') + ' saved to the sheet.', 'success');
     }
 
     function refreshGridSummary() {
@@ -2144,6 +2364,7 @@
     }
 
     function openCreateProjectModal() {
+      if (blockIfUnsavedGridEdits()) return;
       if (!isLiveWriteUnlocked()) {
         showToast('Please wait until Master Sheet synchronization completes before creating a topic.', 'info');
         return;
@@ -2169,6 +2390,7 @@
     }
 
     function duplicateProjectFromRow(filteredIndex) {
+      if (blockIfUnsavedGridEdits()) return;
       if (!isLiveWriteUnlocked()) {
         showToast('Please wait until Master Sheet synchronization completes before duplicating.', 'info');
         return;
@@ -2197,6 +2419,7 @@
     }
 
     function duplicateFromCurrentModal() {
+      if (blockIfUnsavedGridEdits()) return;
       if (!STATE.modal.projectRow) return;
       if (!isLiveWriteUnlocked()) {
         showToast('Please wait until Master Sheet synchronization completes before duplicating.', 'info');
@@ -2226,6 +2449,7 @@
     }
 
     function openProjectRowModal(filteredIndex) {
+      if (blockIfUnsavedGridEdits()) return;
       const item = STATE.filteredRows[filteredIndex];
       if (!item) return;
       const payload = STATE.tabCache[STATE.activeTabId];
