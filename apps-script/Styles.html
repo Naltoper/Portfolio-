@@ -347,6 +347,17 @@
   .data-table.is-grid-edit th.sticky-col-3,
   .data-table.is-grid-edit td.sticky-col-3 { left: 252px; }
   .data-table.is-grid-edit td.score-col { width: auto; max-width: none; min-width: 128px; text-align: left; }
+  .data-table.is-grid-edit th.col-forum,
+  .data-table.is-grid-edit td.col-forum,
+  .data-table.is-grid-edit th.col-status,
+  .data-table.is-grid-edit td.col-status {
+    width: 220px; min-width: 220px; max-width: none;
+  }
+  .data-table.is-grid-edit td.col-forum .grid-input,
+  .data-table.is-grid-edit td.col-status .grid-input {
+    min-width: 196px;
+  }
+  .data-table.is-grid-edit tbody tr { transition: none; }
   /* 6. MAIN DATA TABLE */
   .canvas-table-card {
     background: var(--bg-surface); border: 1px solid var(--border-subtle);
