@@ -234,6 +234,14 @@
     border-radius: var(--radius-lg); box-shadow: var(--shadow-card);
   }
   .toolbar-left, .toolbar-right { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+  .sheet-save-witness {
+    display: inline-flex; align-items: center; gap: 6px;
+    font-size: 12px; font-weight: 650; color: var(--text-muted); white-space: nowrap;
+  }
+  .sheet-save-witness[hidden] { display: none !important; }
+  .sheet-save-witness .sync-inline-spinner { width: 12px; height: 12px; border-width: 2px; }
+  .sheet-save-witness.is-saved { color: var(--brand-green); }
+  .sheet-save-witness.is-failed { color: var(--red-text); }
   .search-box { position: relative; display: flex; align-items: center; }
   .search-box svg { position: absolute; left: 12px; color: var(--text-muted); pointer-events: none; }
   .search-input {

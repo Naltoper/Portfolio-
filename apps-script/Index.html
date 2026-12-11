@@ -161,6 +161,7 @@
         </div>
 
         <div class="toolbar-right">
+          <span id="sheetSaveWitness" class="sheet-save-witness" hidden></span>
           <button type="button" id="btnGridEdit" class="btn btn-tonal btn-sm" style="display:none;" onclick="toggleGridEdit()">Edit table</button>
           <select id="metricSelect" class="filter-select metric-select" onchange="applyFiltersAndRender()">
             <option value="TOTAL_BUDGET">k€ View: Total Budget (OPEX + CAPEX)</option>
@@ -178,7 +179,7 @@
       <!-- MAIN DATA TABLE -->
       <section class="canvas-table-card">
         <div id="gridEditBar" class="grid-edit-bar" style="display:none;">
-          <span id="gridEditHint">Edits stay in this table until you save them to the sheet. Enter moves down, Shift+Enter up, Tab moves across.</span>
+          <span id="gridEditHint">Save returns to the table at once. The sheet write continues in the background. Enter moves down, Shift+Enter up, Tab moves across.</span>
           <span class="grid-edit-actions">
             <span id="gridEditStatus" class="grid-edit-status"></span>
             <button type="button" id="btnGridDiscard" class="btn btn-tonal btn-sm" onclick="discardGridEdits()" disabled>Discard</button>
@@ -450,7 +451,8 @@
       body.addEventListener('focusout', onTableGridFocusOut);
     })();
     window.addEventListener('beforeunload', (e) => {
-      if (typeof gridPendingEntries === 'function' && gridPendingEntries().length) {
+      const pending = typeof gridPendingEntries === 'function' && gridPendingEntries().length;
+      if (pending || (typeof STATE !== 'undefined' && STATE.sheetWrites > 0)) {
         e.preventDefault();
         e.returnValue = '';
       }
@@ -908,6 +910,10 @@
 
     async function refreshCurrentTab() {
       if (blockIfUnsavedGridEdits()) return;
+      if (STATE.sheetWrites > 0) {
+        showToast('A save is still writing to the sheet.', 'info', 4000);
+        return;
+      }
       STATE.rowLoadSeq += 1;
       STATE.rowsLoading = false;
       const tabId = STATE.activeTabId;
@@ -2062,10 +2068,10 @@
       const saveBtn = document.getElementById('btnGridSave');
       const discardBtn = document.getElementById('btnGridDiscard');
       if (saveBtn) {
-        saveBtn.disabled = saving || count === 0;
-        saveBtn.textContent = saving ? 'Saving…' : 'Save to sheet';
+        saveBtn.disabled = count === 0;
+        saveBtn.textContent = 'Save to sheet';
       }
-      if (discardBtn) discardBtn.disabled = saving || count === 0;
+      if (discardBtn) discardBtn.disabled = count === 0;
       if (!STATE.gridEdit) return;
       if (saving) setGridStatus('Saving to the sheet…');
       else if (count) setGridStatus(count + ' unsaved edit' + (count === 1 ? '' : 's'));
@@ -2303,7 +2309,6 @@
     }
 
     function discardGridEdits() {
-      if (STATE.gridSaving) return;
       const payload = STATE.tabCache['PROJECTS'];
       if (!payload) return;
       const schema = payload.schema || [];
@@ -2323,8 +2328,89 @@
       showToast('Table edits discarded.', 'info');
     }
 
-    async function saveGridEdits() {
-      if (STATE.gridSaving) return;
+    function paintSheetSaveWitness() {
+      const el = document.getElementById('sheetSaveWitness');
+      if (!el) return;
+      if (STATE.sheetWrites > 0) {
+        el.hidden = false;
+        el.className = 'sheet-save-witness';
+        el.innerHTML = '<span class="sync-inline-spinner"></span><span>Saving…</span>';
+        return;
+      }
+      if (STATE.sheetSaveError) {
+        el.hidden = false;
+        el.className = 'sheet-save-witness is-failed';
+        el.textContent = 'Not saved';
+        return;
+      }
+      if (STATE.sheetSaveFlash) {
+        el.hidden = false;
+        el.className = 'sheet-save-witness is-saved';
+        el.textContent = 'Saved';
+        return;
+      }
+      el.hidden = true;
+      el.textContent = '';
+    }
+
+    function enqueueSheetWrite(task) {
+      STATE.sheetWrites = (STATE.sheetWrites || 0) + 1;
+      STATE.sheetSaveError = '';
+      STATE.sheetSaveFlash = false;
+      if (STATE.sheetSaveFlashTimer) clearTimeout(STATE.sheetSaveFlashTimer);
+      paintSheetSaveWitness();
+      const prev = STATE.sheetSaveChain || Promise.resolve();
+      STATE.sheetSaveChain = prev.then(task).then(() => {
+        finishSheetWrite(null);
+      }, (err) => {
+        finishSheetWrite(err);
+      });
+    }
+
+    function finishSheetWrite(err) {
+      STATE.sheetWrites = Math.max(0, (STATE.sheetWrites || 1) - 1);
+      if (err) STATE.sheetSaveError = err.message || String(err);
+      else if (!STATE.sheetWrites) STATE.sheetSaveError = '';
+      if (!STATE.sheetWrites && !STATE.sheetSaveError) {
+        STATE.sheetSaveFlash = true;
+        STATE.sheetSaveFlashTimer = setTimeout(() => {
+          STATE.sheetSaveFlash = false;
+          paintSheetSaveWitness();
+        }, 2200);
+      }
+      paintSheetSaveWitness();
+      if (err) showToast(STATE.sheetSaveError, 'error', 8000);
+    }
+
+    function rebaseQueuedSheetEdits(rowId, colKey, fromValue, toBase) {
+      (STATE.sheetJobs || []).forEach(job => {
+        (job.groups || []).forEach(group => {
+          if (String(group.row._id) !== String(rowId)) return;
+          group.edits.forEach(edit => {
+            if (edit.col.key === colKey && String(edit.base) === String(fromValue)) edit.base = toBase;
+          });
+        });
+        if (job.baseValuesByKey && String(job.rowId) === String(rowId) &&
+            Object.prototype.hasOwnProperty.call(job.baseValuesByKey, colKey) &&
+            String(job.baseValuesByKey[colKey]) === String(fromValue)) {
+          job.baseValuesByKey[colKey] = toBase;
+        }
+      });
+    }
+
+    function revertGridEdit(edit) {
+      const row = edit.row;
+      const pending = STATE.gridPending[edit.key];
+      if (!pending) {
+        row.v[edit.col.idx] = edit.base;
+        if (edit.col.is3DigitKey) row._3d = String(edit.base || '').trim().toUpperCase();
+      } else if (String(pending.base) === String(edit.value)) {
+        pending.base = edit.base;
+      }
+      rebaseQueuedSheetEdits(row._id, edit.col.key, edit.value, edit.base);
+    }
+
+    function saveGridEdits() {
       const active = document.activeElement;
       if (active && active.classList && active.classList.contains('grid-input')) {
         stageGridInput(active, { paint: false, announce: true, toastEmpty: false });
@@ -2359,13 +2445,25 @@
 
       const groups = Array.from(byRow.values());
       if (!groups.length) return;
-      STATE.gridSaving = true;
+      groups.forEach(group => {
+        group.edits.forEach(edit => {
+          edit.row = group.row;
+          delete STATE.gridPending[edit.key];
+        });
+      });
+      STATE.gridEdit = false;
       STATE.gridSavedFlash = false;
-      refreshGridEditChrome();
-      let savedRows = 0;
+      applyFiltersAndRender();
+      const job = { groups: groups };
+      if (!STATE.sheetJobs) STATE.sheetJobs = [];
+      STATE.sheetJobs.push(job);
+      enqueueSheetWrite(() => persistGridGroups(payload, groups, job));
+    }
+
+    async function persistGridGroups(payload, groups, job) {
       let failed = 0;
       let firstError = '';
-
+      let columnBreak = false;
       for (let g = 0; g < groups.length; g++) {
         const group = groups[g];
         const valuesByKey = {};
@@ -2374,12 +2472,6 @@
           valuesByKey[group.edits[e].col.key] = group.edits[e].value;
           baseValuesByKey[group.edits[e].col.key] = group.edits[e].base;
         }
-        setGridStatus('Saving to the sheet… ' + (g + 1) + ' / ' + groups.length);
-        const savingCells = group.edits.map(edit => gridInputEl(group.row, edit.col.idx)).filter(Boolean);
-        savingCells.forEach(input => {
-          const cell = input.closest('td');
-          if (cell) cell.classList.add('is-saving');
-        });
         try {
           const res = await callServer('apiSaveProject', {
             mode: 'UPDATE',
@@ -2393,16 +2485,15 @@
           for (let e = 0; e < group.edits.length; e++) {
             const edit = group.edits[e];
             const pending = STATE.gridPending[edit.key];
-            if (pending && String(pending.value) === String(edit.value)) delete STATE.gridPending[edit.key];
-            else if (pending) pending.base = edit.value;
+            if (pending && String(pending.base) === String(edit.base)) pending.base = edit.value;
+            rebaseQueuedSheetEdits(group.row._id, edit.col.key, edit.base, edit.value);
           }
           if (res.projectRow) absorbSavedRow(group.row, res.projectRow);
           if (res.projectRow && res.projectRow._3d && payload.distinct3Digits && payload.distinct3Digits.indexOf(res.projectRow._3d) === -1) {
             payload.distinct3Digits.push(res.projectRow._3d);
             payload.distinct3Digits.sort();
           }
-          syncInputsFromRow(group.row);
-          savedRows += 1;
+          if (STATE.gridEdit) syncInputsFromRow(group.row);
         } catch (err) {
           failed += 1;
           const msg = err.message || String(err);
@@ -2413,23 +2504,18 @@
             STATE.liveSyncError = 'Master Sheet columns changed — click Refresh';
             STATE.gridEdit = false;
             renderContextBanner(payload);
+            columnBreak = true;
             break;
           }
-        } finally {
-          savingCells.forEach(input => {
-            const cell = input.closest('td');
-            if (cell) cell.classList.remove('is-saving');
-          });
+          for (let e = 0; e < group.edits.length; e++) revertGridEdit(group.edits[e]);
         }
       }
-
-      STATE.gridSaving = false;
-      STATE.gridSavedFlash = failed === 0 && savedRows > 0;
-      refreshGridEditChrome();
-      if (failed && firstError && firstError.indexOf('columns were modified') !== -1) applyFiltersAndRender();
-      else refreshGridSummary();
-      if (failed) showToast(firstError || 'Some edits were not saved to the sheet.', 'error', 8000);
-      else showToast(savedRows + ' topic' + (savedRows === 1 ? '' : 's') + ' saved to the sheet.', 'success');
+      const idx = (STATE.sheetJobs || []).indexOf(job);
+      if (idx !== -1) STATE.sheetJobs.splice(idx, 1);
+      if (!STATE.gridEdit && STATE.activeTabId === 'PROJECTS') paintLiveRowsSoftly();
+      else if (STATE.gridEdit) refreshGridSummary();
+      if (columnBreak) applyFiltersAndRender();
+      if (failed) throw new Error(firstError || 'Some edits were not saved to the sheet.');
     }
 
     function refreshGridSummary() {
@@ -3102,48 +3188,102 @@
         }
       }
 
-      setBusy(true, 'Saving to Google Sheets…', 'Verifying column alignment & applying surgical update');
+      const localRow = applyOptimisticProjectWrite(payload, schema, mode, projectRow, valuesByKey);
+      const snapshot = localRow._optimisticSnapshot || null;
+      STATE.modal.isDirty = false;
+      STATE.modal.dirtyKeys = new Set();
+      closeProjectOverlay(true);
+      if (STATE.activeTabId === 'PROJECTS') {
+        populateFilterSelects(payload, false);
+        applyFiltersAndRender();
+      }
+      const headerSig = STATE.modal.openedHeaderSig || payload.headerSig || '';
+      const job = {
+        rowId: localRow._id,
+        baseValuesByKey: mode === 'UPDATE' ? baseValuesByKey : null
+      };
+      if (!STATE.sheetJobs) STATE.sheetJobs = [];
+      STATE.sheetJobs.push(job);
+      enqueueSheetWrite(() => persistProjectWrite(payload, schema, mode, localRow, snapshot, valuesByKey, baseValuesByKey, headerSig, job));
+    }
+
+    function applyOptimisticProjectWrite(payload, schema, mode, projectRow, valuesByKey) {
+      if (mode === 'CREATE') {
+        const v = schema.map(() => '');
+        let owner = '';
+        for (let i = 0; i < schema.length; i++) {
+          const col = schema[i];
+          if (!Object.prototype.hasOwnProperty.call(valuesByKey, col.key)) continue;
+          v[col.idx] = valuesByKey[col.key] == null ? '' : valuesByKey[col.key];
+          if (col.is3DigitKey) owner = String(valuesByKey[col.key] || '').trim().toUpperCase();
+        }
+        const temp = { _row: 0, _id: 'PENDING-' + Date.now(), _3d: owner, _f: [], v: v, _optimistic: true };
+        payload.rows.push(temp);
+        return temp;
+      }
+      const snapshot = projectRow.v.slice();
+      for (let i = 0; i < schema.length; i++) {
+        const col = schema[i];
+        if (!Object.prototype.hasOwnProperty.call(valuesByKey, col.key)) continue;
+        projectRow.v[col.idx] = valuesByKey[col.key];
+        if (col.is3DigitKey) projectRow._3d = String(valuesByKey[col.key] || '').trim().toUpperCase();
+      }
+      projectRow._optimisticSnapshot = snapshot;
+      return projectRow;
+    }
+
+    async function persistProjectWrite(payload, schema, mode, localRow, snapshot, valuesByKey, baseValuesByKey, headerSig, job) {
       try {
         const res = await callServer('apiSaveProject', {
           mode,
-          projectId: projectRow ? projectRow._id : '',
-          rowHint: projectRow ? projectRow._row : null,
-          expectedHeaderSig: STATE.modal.openedHeaderSig || payload.headerSig || '',
+          projectId: mode === 'CREATE' ? '' : localRow._id,
+          rowHint: mode === 'CREATE' ? null : localRow._row,
+          expectedHeaderSig: headerSig,
           valuesByKey,
           baseValuesByKey: mode === 'UPDATE' ? baseValuesByKey : null
         });
         const savedRow = res.projectRow;
         if (res.headerSig) payload.headerSig = res.headerSig;
-
-        if (res.mode === 'CREATE') {
-          payload.rows.push(savedRow);
-        } else {
-          const idx = payload.rows.findIndex(r => r._id === savedRow._id || r._row === savedRow._row);
-          if (idx !== -1) payload.rows[idx] = savedRow;
-          else payload.rows.push(savedRow);
-        }
-
-        if (savedRow._3d && !payload.distinct3Digits.includes(savedRow._3d)) {
+        const idx = payload.rows.indexOf(localRow);
+        if (idx !== -1) payload.rows[idx] = savedRow;
+        else payload.rows.push(savedRow);
+        if (savedRow._3d && payload.distinct3Digits.indexOf(savedRow._3d) === -1) {
           payload.distinct3Digits.push(savedRow._3d);
           payload.distinct3Digits.sort();
         }
-
-        STATE.modal.isDirty = false;
-        STATE.modal.dirtyKeys = new Set();
-        closeProjectOverlay(true);
-        populateFilterSelects(payload, false);
-        applyFiltersAndRender();
-        showToast(res.message || 'Topic saved.', 'success');
+        Object.keys(valuesByKey).forEach(key => {
+          const previous = baseValuesByKey && Object.prototype.hasOwnProperty.call(baseValuesByKey, key)
+            ? baseValuesByKey[key]
+            : null;
+          if (previous != null) rebaseQueuedSheetEdits(savedRow._id, key, previous, valuesByKey[key]);
+        });
+        if (STATE.activeTabId === 'PROJECTS' && !STATE.gridEdit) paintLiveRowsSoftly();
       } catch (err) {
         const msg = err.message || String(err);
+        if (mode === 'CREATE') {
+          const idx = payload.rows.indexOf(localRow);
+          if (idx !== -1) payload.rows.splice(idx, 1);
+        } else if (snapshot) {
+          for (let i = 0; i < schema.length; i++) {
+            const col = schema[i];
+            if (!Object.prototype.hasOwnProperty.call(valuesByKey, col.key)) continue;
+            if (String(localRow.v[col.idx]) === String(valuesByKey[col.key])) localRow.v[col.idx] = snapshot[col.idx];
+          }
+          const ownerCol = schema.find(col => col.is3DigitKey);
+          if (ownerCol) localRow._3d = String(localRow.v[ownerCol.idx] || '').trim().toUpperCase();
+          delete localRow._optimisticSnapshot;
+        }
         if (msg.indexOf('columns were modified') !== -1) {
           STATE.isLiveSynced = false;
           STATE.liveSyncError = 'Master Sheet columns changed — click Refresh';
           renderContextBanner(payload);
         }
-        showToast(msg, 'error', 8000);
+        if (STATE.activeTabId === 'PROJECTS' && !STATE.gridEdit) paintLiveRowsSoftly();
+        throw err;
       } finally {
-        setBusy(false);
+        const idx = (STATE.sheetJobs || []).indexOf(job);
+        if (idx !== -1) STATE.sheetJobs.splice(idx, 1);
+        if (localRow) delete localRow._optimisticSnapshot;
       }
     }
 
