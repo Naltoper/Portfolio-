@@ -2375,10 +2375,22 @@
       return /^(19|20)\d{2}$/.test(compact) ? compact : '';
     }
 
+    function modalLockedDisplay(col, val) {
+      if (col && col.type === 'checkbox') {
+        const on = val === true || val === 'true' || String(val).toLowerCase() === 'yes';
+        return on ? 'Yes' : 'No';
+      }
+      const text = val == null ? '' : String(val);
+      return text.trim() ? text : '—';
+    }
+
+    function modalControlWritable(el) {
+      return Boolean(el && !el.disabled && el.getAttribute('data-locked') !== '1');
+    }
+
     function renderModalFieldShell(col, canEditModal, mode, projectRow, distinct3Digits) {
       const hasFormula = isColFormulaForModal(col, mode, projectRow);
       const fieldDisabled = !canEditModal || col.isSnapshotReadOnly || col.isPrimaryKey || hasFormula;
-      const disAttr = fieldDisabled ? ' disabled' : '';
       const spanClass = col.type === 'textarea' ? ' span-full' : '';
 
       let badgeRight = '<span class="col-ref-tag">' + escHtml(col.colLetter) + '</span>';
@@ -2388,7 +2400,10 @@
       let controlHtml = '';
       const idAttr = 'id="f_col_' + col.idx + '" data-col-idx="' + col.idx + '"';
 
-      if (col.is3DigitKey && !fieldDisabled) {
+      if (fieldDisabled) {
+        const numClass = col.type === 'number' ? ' is-num' : '';
+        controlHtml = '<div ' + idAttr + ' class="f-plain' + numClass + '" data-locked="1"></div>';
+      } else if (col.is3DigitKey) {
         const allowedList = (STATE.user.isAdmin || STATE.user.allowed3Digits.includes('ALL'))
           ? (distinct3Digits || [])
           : STATE.user.allowed3Digits;
@@ -2397,19 +2412,19 @@
         controlHtml = '<select ' + idAttr + ' class="f-control">' + opts.join('') + '</select>';
       } else if (col.type === 'select' && col.options && col.options.length > 0) {
         const opts = ['<option value="">—</option>'].concat(col.options.map(o => '<option value="' + escAttr(o) + '">' + escHtml(o) + '</option>'));
-        controlHtml = '<select ' + idAttr + ' class="f-control"' + disAttr + '>' + opts.join('') + '</select>';
+        controlHtml = '<select ' + idAttr + ' class="f-control">' + opts.join('') + '</select>';
       } else if (col.type === 'textarea') {
-        controlHtml = '<textarea ' + idAttr + ' class="f-control" rows="3"' + disAttr + '></textarea>';
+        controlHtml = '<textarea ' + idAttr + ' class="f-control" rows="3"></textarea>';
       } else if (col.type === 'number') {
-        controlHtml = '<input type="number" step="any" ' + idAttr + ' class="f-control is-num"' + disAttr + '>';
+        controlHtml = '<input type="number" step="any" ' + idAttr + ' class="f-control is-num">';
       } else if (col.type === 'date') {
-        controlHtml = '<input type="date" ' + idAttr + ' class="f-control"' + disAttr + '>';
+        controlHtml = '<input type="date" ' + idAttr + ' class="f-control">';
       } else if (col.type === 'checkbox') {
-        controlHtml = '<label style="display:inline-flex; align-items:center; gap:8px; height:38px; cursor:pointer;"><input type="checkbox" ' + idAttr + disAttr + ' style="width:16px; height:16px;"><span>Enabled / Yes</span></label>';
+        controlHtml = '<label style="display:inline-flex; align-items:center; gap:8px; height:38px; cursor:pointer;"><input type="checkbox" ' + idAttr + ' style="width:16px; height:16px;"><span>Enabled / Yes</span></label>';
       } else if (col.type === 'url') {
-        controlHtml = '<div style="display:flex; gap:6px; align-items:center;"><input type="text" ' + idAttr + ' class="f-control" placeholder="https:// or reference…"' + disAttr + '><a id="f_link_' + col.idx + '" href="#" target="_blank" rel="noopener" class="btn btn-tonal btn-sm" style="display:none; flex-shrink:0;">↗</a></div>';
+        controlHtml = '<div style="display:flex; gap:6px; align-items:center;"><input type="text" ' + idAttr + ' class="f-control" placeholder="https:// or reference…"><a id="f_link_' + col.idx + '" href="#" target="_blank" rel="noopener" class="btn btn-tonal btn-sm" style="display:none; flex-shrink:0;">↗</a></div>';
       } else {
-        controlHtml = '<input type="text" ' + idAttr + ' class="f-control"' + disAttr + '>';
+        controlHtml = '<input type="text" ' + idAttr + ' class="f-control">';
       }
 
       return (
@@ -2458,6 +2473,11 @@
         } else if (projectRow) {
           val = projectRow.v[col.idx];
           STATE.modal.baseValuesByKey[col.key] = val == null ? '' : String(val);
+        }
+
+        if (el.getAttribute('data-locked') === '1') {
+          el.textContent = modalLockedDisplay(col, val);
+          continue;
         }
 
         if (col.type === 'checkbox') {
@@ -2572,7 +2592,7 @@
           const col = schema[i];
           if (col.isPrimaryKey || isColFormulaForModal(col, mode, projectRow)) continue;
           const el = document.getElementById('f_col_' + col.idx);
-          if (!el || el.disabled) continue;
+          if (!modalControlWritable(el)) continue;
           valuesByKey[col.key] = col.type === 'checkbox' ? el.checked : el.value;
         }
 
@@ -2592,7 +2612,7 @@
 
         if (typeCol) {
           const elType = document.getElementById('f_col_' + typeCol.idx);
-          if (elType && !elType.disabled && !String(elType.value || '').trim()) {
+          if (modalControlWritable(elType) && !String(elType.value || '').trim()) {
             document.getElementById('pmFieldSearch').value = '';
             selectModalCategory('ALL');
             elType.scrollIntoView({ behavior: 'smooth', block: 'center' });
@@ -2626,7 +2646,7 @@
           if (!STATE.modal.dirtyKeys.has(col.key)) continue;
           if (col.isPrimaryKey || isColFormulaForModal(col, mode, projectRow)) continue;
           const el = document.getElementById('f_col_' + col.idx);
-          if (!el || el.disabled) continue;
+          if (!modalControlWritable(el)) continue;
 
           const curVal = col.type === 'checkbox' ? el.checked : el.value;
           if (nameCol && col.idx === nameCol.idx && !String(curVal || '').trim()) {
