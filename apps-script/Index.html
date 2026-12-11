@@ -925,17 +925,52 @@
         return;
       }
 
-      setBusy(true, 'Loading milestone ' + m.label + '…', 'Reading frozen snapshot from Google Drive');
+      const previousTabId = STATE.activeTabId;
+      STATE.activeTabId = tabId;
+      renderMilestoneTabs();
+      syncGridEditButton();
+      showSnapshotPlaceholder(m);
+      enqueueSheetWrite(() => loadSnapshotTab(tabId, previousTabId), 'Loading…');
+    }
+
+    function showSnapshotPlaceholder(milestone) {
+      const banner = document.getElementById('contextBanner');
+      const when = milestone.frozenAt ? 'Snapshot ' + formatShortDate(milestone.frozenAt) : 'Frozen snapshot';
+      banner.className = 'context-banner is-syncing-banner';
+      banner.innerHTML =
+        '<div class="banner-info">' +
+          '<div class="banner-icon"><span class="sync-inline-spinner"></span></div>' +
+          '<div>' +
+            '<div class="banner-title">Loading snapshot ' + escHtml(milestone.label) + '…</div>' +
+            '<div class="banner-desc">' + escHtml(when) + '. You can switch tabs while this copy is read.</div>' +
+          '</div>' +
+        '</div>';
+      document.getElementById('tableHead').innerHTML = '';
+      document.getElementById('tableBody').innerHTML = '';
+      document.getElementById('tableFoot').innerHTML = '';
+      const empty = document.getElementById('emptyState');
+      if (empty) empty.style.display = 'none';
+      ['kpiCount', 'kpiY1Value', 'kpiOpRangeValue', 'kpiValidatedValue'].forEach(id => {
+        const el = document.getElementById(id);
+        if (el) el.textContent = '…';
+      });
+    }
+
+    async function loadSnapshotTab(tabId, previousTabId) {
       try {
         const payload = await callServer('apiGetTabData', tabId);
         STATE.tabCache[tabId] = payload;
-        STATE.activeTabId = tabId;
+        if (STATE.activeTabId !== tabId) return;
         renderMilestoneTabs();
         activateTabPayload(payload, false);
       } catch (err) {
-        showToast(err.message, 'error', 6000);
-      } finally {
-        setBusy(false);
+        if (STATE.activeTabId === tabId) {
+          STATE.activeTabId = previousTabId;
+          renderMilestoneTabs();
+          const previous = STATE.tabCache[previousTabId];
+          if (previous) activateTabPayload(previous, false);
+        }
+        throw err;
       }
     }
 
@@ -948,6 +983,10 @@
       STATE.rowLoadSeq += 1;
       STATE.rowsLoading = false;
       const tabId = STATE.activeTabId;
+      if (tabId !== 'PROJECTS') {
+        enqueueSheetWrite(() => refreshSnapshotTab(tabId), 'Loading…');
+        return;
+      }
       setBusy(true, 'Refreshing data…', 'Verifying Master Sheet columns, rows, and permissions');
       try {
         if (tabId === 'PROJECTS') {
@@ -966,14 +1005,6 @@
           renderTopbarUser();
           renderMilestoneTabs();
           activateTabPayload(res.liveTab, false);
-        } else {
-          const payload = await callServer('apiGetTabData', {
-            tabId,
-            forceRefresh: true,
-            forceSchema: true
-          });
-          STATE.tabCache[tabId] = payload;
-          activateTabPayload(payload, false);
         }
         showToast('Data synchronized with Google Sheets.', 'success');
       } catch (err) {
@@ -990,6 +1021,16 @@
       } finally {
         setBusy(false);
       }
+    }
+
+    async function refreshSnapshotTab(tabId) {
+      const payload = await callServer('apiGetTabData', {
+        tabId,
+        forceRefresh: true,
+        forceSchema: true
+      });
+      STATE.tabCache[tabId] = payload;
+      if (STATE.activeTabId === tabId) activateTabPayload(payload, false);
     }
 
     // =========================================================================
@@ -2366,7 +2407,7 @@
         if (STATE.sheetWrites > 0) {
           el.hidden = false;
           el.className = 'sheet-save-witness';
-          el.innerHTML = '<span class="sync-inline-spinner"></span><span>Saving…</span>';
+          el.innerHTML = '<span class="sync-inline-spinner"></span><span>' + escHtml(STATE.sheetWriteLabel || 'Saving…') + '</span>';
           return;
         }
         if (STATE.sheetSaveError) {
@@ -2378,7 +2419,7 @@
         if (STATE.sheetSaveFlash) {
           el.hidden = false;
           el.className = 'sheet-save-witness is-saved';
-          el.textContent = 'Saved';
+          el.textContent = STATE.sheetWriteDoneLabel || 'Saved';
           return;
         }
         el.hidden = true;
@@ -2387,8 +2428,10 @@
       });
     }
 
-    function enqueueSheetWrite(task) {
+    function enqueueSheetWrite(task, label) {
       STATE.sheetWrites = (STATE.sheetWrites || 0) + 1;
+      STATE.sheetWriteLabel = label || 'Saving…';
+      STATE.sheetWriteDoneLabel = label ? 'Ready' : 'Saved';
       STATE.sheetSaveError = '';
       STATE.sheetSaveFlash = false;
       if (STATE.sheetSaveFlashTimer) clearTimeout(STATE.sheetSaveFlashTimer);
