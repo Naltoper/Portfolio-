@@ -560,7 +560,7 @@ check('freezing a milestone publishes a read-only copy, and locking hides it aga
   assert.ok(fc1.fileId);
   assert.deepEqual(
     master.sheets.map(sheet => sheet.name).sort(),
-    ['S&S Projects Database', '_SYS_SNAPSHOTS', '_SYS_USERS']
+    ['S&S Projects Database', '_SYS_CATEGORY_ACCESS', '_SYS_SNAPSHOTS', '_SYS_USERS']
   );
   const copy = [...state.workbooks.values()].find(workbook => workbook.id === fc1.fileId);
   assert.deepEqual(copy.sheets.map(sheet => sheet.name), ['S&S Projects Database']);
@@ -772,6 +772,21 @@ check('category access can make a section view only or admin only', () => {
   assert.equal(adminWrite.projectRow.v[opex.idx], 9);
   const cleared = must(app.apiSetCategoryAccess({ access: { BUDGET: 'EDIT' } }), 'reset access');
   assert.equal(cleared.access.BUDGET, undefined);
+  assert.equal(sheetCell(master, '_SYS_CATEGORY_ACCESS', 1, 1).v, 'Category');
+  assert.equal(sheetCell(master, '_SYS_CATEGORY_ACCESS', 2, 1).v, '');
+  assert.equal(sheetCell(master, '_SYS_CATEGORY_ACCESS', 2, 2).v, '');
+});
+
+check('category access is stored on a hidden sheet and old script properties are copied once', () => {
+  const moved = loadApp(buildWorkbook({ withSystemSheets: true, projects: SAMPLE_PROJECTS }));
+  moved.state.props.set('CAT_ACCESS_V1', JSON.stringify({ BUDGET: 'VIEW' }));
+  const boot = must(moved.app.apiBootstrap(), 'migrate category access');
+  assert.equal(boot.categoryAccess.BUDGET, 'VIEW');
+  assert.equal(moved.state.props.get('CAT_ACCESS_V1'), undefined);
+  assert.equal(sheetCell(moved.master, '_SYS_CATEGORY_ACCESS', 2, 1).v, 'BUDGET');
+  assert.equal(sheetCell(moved.master, '_SYS_CATEGORY_ACCESS', 2, 2).v, 'VIEW');
+  const sheet = moved.master.sheets.find(item => item.name === '_SYS_CATEGORY_ACCESS');
+  assert.equal(sheet.hidden, true);
 });
 
 check('without the Sheets service the page opens before the full read', () => {
