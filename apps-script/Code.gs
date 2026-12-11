@@ -887,7 +887,7 @@ const CategoryAccess = (() => {
   }
 
   function remember_(map) {
-    CacheHelper.putSmallJson(CACHE_KEYS.CATEGORY_ACCESS, { map: map }, APP_CONFIG.META_CACHE_TTL_SECONDS);
+    CacheHelper.putSmallJson(CACHE_KEYS.CATEGORY_ACCESS, { ready: true, map: map }, APP_CONFIG.META_CACHE_TTL_SECONDS);
   }
 
   function forgetLegacy_() {
@@ -927,6 +927,10 @@ const CategoryAccess = (() => {
     const ss = SysModule.ensureInitialized(true);
     const sheet = ss.getSheetByName(title);
     if (!sheet) return null;
+    return readSheet_(sheet);
+  }
+
+  function readSheet_(sheet) {
     const last = sheet.getLastRow();
     if (last < 2) return {};
     return parseRows(sheet.getRange(2, 1, last - 1, 2).getValues());
@@ -934,9 +938,16 @@ const CategoryAccess = (() => {
 
   function readMap() {
     const cached = CacheHelper.getSmallJson(CACHE_KEYS.CATEGORY_ACCESS);
-    if (cached && cached.map && typeof cached.map === 'object' && !Array.isArray(cached.map)) return cached.map;
+    if (cached && cached.ready && cached.map && typeof cached.map === 'object' && !Array.isArray(cached.map)) {
+      return cached.map;
+    }
 
-    const stored = readStored_();
+    let stored = readStored_();
+    if (stored === null) {
+      const ss = SysModule.ensureInitialized(true);
+      const sheet = ss.getSheetByName(APP_CONFIG.SYS_SHEETS.CATEGORY_ACCESS);
+      stored = sheet ? readSheet_(sheet) : {};
+    }
     const legacy = readLegacy_();
     if (stored && Object.keys(stored).length) {
       forgetLegacy_();
