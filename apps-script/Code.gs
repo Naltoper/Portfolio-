@@ -833,6 +833,69 @@ const AuthModule = (() => {
   };
 })();
 
+const CategoryAccess = (() => {
+  const PROP = 'CAT_ACCESS_V1';
+
+  function normalizeMode(mode) {
+    const value = String(mode || '').trim().toUpperCase();
+    if (value === 'VIEW' || value === 'ADMIN') return value;
+    return 'EDIT';
+  }
+
+  function readMap() {
+    try {
+      const raw = PropertiesService.getScriptProperties().getProperty(PROP);
+      if (!raw) return {};
+      const parsed = JSON.parse(raw);
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
+      const clean = {};
+      Object.keys(parsed).forEach(title => {
+        const key = String(title || '').trim();
+        if (!key) return;
+        const mode = normalizeMode(parsed[title]);
+        if (mode !== 'EDIT') clean[key] = mode;
+      });
+      return clean;
+    } catch (_) {
+      return {};
+    }
+  }
+
+  function writeMap(input) {
+    const clean = {};
+    const source = input && typeof input === 'object' ? input : {};
+    Object.keys(source).forEach(title => {
+      const key = String(title || '').trim();
+      if (!key) return;
+      const mode = normalizeMode(source[title]);
+      if (mode !== 'EDIT') clean[key] = mode;
+    });
+    PropertiesService.getScriptProperties().setProperty(PROP, JSON.stringify(clean));
+    return clean;
+  }
+
+  function modeFor(title, map) {
+    const src = map || readMap();
+    return normalizeMode(src[String(title || '').trim()]);
+  }
+
+  function canEdit(user, title, map) {
+    const mode = modeFor(title, map);
+    if (mode === 'VIEW') return false;
+    if (mode === 'ADMIN') return Boolean(user && (user.isAdmin || user.role === 'ADMIN'));
+    return true;
+  }
+
+  function assertCanEdit(user, col, map) {
+    if (!col || canEdit(user, col.catL1, map)) return;
+    const label = col.catL1 || 'Untitled';
+    if (modeFor(col.catL1, map) === 'VIEW') throw new Error('Category "' + label + '" is view only.');
+    throw new Error('Category "' + label + '" can only be edited by an administrator.');
+  }
+
+  return { readMap, writeMap, modeFor, canEdit, assertCanEdit };
+})();
+
 // ============================================================================
 // BLOCK 5: DYNAMIC SCHEMA PARSER (PERSISTENT HEADER FINGERPRINT + VALIDATIONS)
 // ============================================================================
@@ -2497,6 +2560,7 @@ const ProjectModule = (() => {
       if (!sheet) throw new Error('Sheet "' + APP_CONFIG.MAIN_SHEET_NAME + '" not found.');
 
       const { schema, headerSig } = SchemaModule.extractSchema(sheet, false);
+      const categoryAccess = CategoryAccess.readMap();
 
       if (payload.expectedHeaderSig && payload.expectedHeaderSig !== headerSig) {
         CacheHelper.remove(CACHE_KEYS.LIVE_TAB);
@@ -2577,7 +2641,10 @@ const ProjectModule = (() => {
           if (col.isPrimaryKey || (rowFormulas[c] && rowFormulas[c].charAt(0) === '=')) continue;
           if (Object.prototype.hasOwnProperty.call(valuesByKey, col.key)) {
             const parsed = parseInputForSheet_(valuesByKey[col.key], col);
-            if (parsed !== '') changes.push({ colIdx: c, value: parsed });
+            if (parsed !== '') {
+              CategoryAccess.assertCanEdit(effectiveUser, col, categoryAccess);
+              changes.push({ colIdx: c, value: parsed });
+            }
           }
         }
 
@@ -2662,6 +2729,7 @@ const ProjectModule = (() => {
         const newSerialized = serializeCellValue_(newParsed, col, formatDateFast);
 
         if (String(sheetCurrentSerialized) === String(newSerialized)) continue;
+        CategoryAccess.assertCanEdit(effectiveUser, col, categoryAccess);
 
         if (baseValuesByKey && Object.prototype.hasOwnProperty.call(baseValuesByKey, col.key)) {
           const expectedBase = baseValuesByKey[col.key] == null ? '' : String(baseValuesByKey[col.key]);
@@ -2837,6 +2905,7 @@ function apiBootstrap() {
           realUser: auth.realUser,
           demoOverride: auth.demoOverride,
           milestones: cachedMeta.milestones,
+          categoryAccess: CategoryAccess.readMap(),
           initialTab: {
             tabId: 'PROJECTS',
             isReadOnlyTab: false,
@@ -2879,6 +2948,7 @@ function apiBootstrap() {
           realUser: auth.realUser,
           demoOverride: auth.demoOverride,
           milestones: fastBundle.meta.milestones,
+          categoryAccess: CategoryAccess.readMap(),
           initialTab: fastBundle.liveTab,
           isLiveSynced: previewDone,
           appInfo: {
@@ -2908,6 +2978,7 @@ function apiBootstrap() {
         realUser: auth.realUser,
         demoOverride: auth.demoOverride,
         milestones: meta.milestones,
+        categoryAccess: CategoryAccess.readMap(),
         initialTab,
         isLiveSynced: true,
         appInfo: {
@@ -3009,6 +3080,7 @@ function apiSyncLiveState(opts) {
           realUser: auth.realUser,
           demoOverride: auth.demoOverride,
           milestones: fastBundle.meta.milestones,
+          categoryAccess: CategoryAccess.readMap(),
           liveTab: fastBundle.liveTab,
           isLiveSynced: true,
           appInfo: {
@@ -3038,6 +3110,7 @@ function apiSyncLiveState(opts) {
         realUser: auth.realUser,
         demoOverride: auth.demoOverride,
         milestones: meta.milestones,
+        categoryAccess: CategoryAccess.readMap(),
         liveTab,
         isLiveSynced: true,
         appInfo: {
@@ -3167,6 +3240,18 @@ function apiAdminUsersAction(userPayload) {
     return { ok: true, data: { users, message } };
   } catch (err) {
     console.error('[apiAdminUsersAction]', err);
+    return { ok: false, error: err.message || String(err) };
+  }
+}
+
+function apiSetCategoryAccess(payload) {
+  try {
+    const auth = AuthModule.getAuthContext();
+    AuthModule.requireEffectiveAdmin(auth.effectiveUser);
+    const access = CategoryAccess.writeMap(payload && payload.access);
+    return { ok: true, data: { access: access, message: 'Category access saved.' } };
+  } catch (err) {
+    console.error('[apiSetCategoryAccess]', err);
     return { ok: false, error: err.message || String(err) };
   }
 }

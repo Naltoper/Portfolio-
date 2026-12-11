@@ -77,6 +77,7 @@ this.__app = {
   apiSaveProject: apiSaveProject,
   apiAdminMilestoneAction: apiAdminMilestoneAction,
   apiAdminUsersAction: apiAdminUsersAction,
+  apiSetCategoryAccess: apiSetCategoryAccess,
   apiSearchPeople: apiSearchPeople
 };
 `, context, { filename: 'Code.gs' });
@@ -120,6 +121,8 @@ check('Index.html pulls Styles in, and both client scripts parse', () => {
   assert.match(html, /id="btnGridEdit"/);
   assert.match(html, /id="btnGridSave"/);
   assert.match(html, /function saveGridEdits/);
+  assert.match(html, /function canUserEditCategory/);
+  assert.match(html, /id="admTabCategories"/);
   assert.match(html, /function renderAmountEditors/);
   assert.equal(html.includes('enqueueGridSave'), false);
   const nextGrid = html.match(/function findNextGridTarget\(cells, r, c, dRow, dCol\) \{[\s\S]*?\n    \}/);
@@ -723,6 +726,52 @@ check('a new dropdown choice shows up on the next sync without a header change',
   sheetCell(master, 'S&S Projects Database', 6, 8).dv = validationList(['Draft', 'Go', 'Hold', 'Parked']);
   const lowerRow = must(app.apiSyncLiveState(), 'row 6 dropdown sync');
   assert.deepEqual(choiceList(column(lowerRow.liveTab.schema, 'Status').options), ['Draft', 'Go', 'Hold', 'Parked']);
+});
+
+check('category access can make a section view only or admin only', () => {
+  const saved = must(app.apiSetCategoryAccess({ access: { BUDGET: 'VIEW' } }), 'view only');
+  assert.equal(saved.access.BUDGET, 'VIEW');
+  const tab = must(app.apiGetTabData('PROJECTS'), 'topics');
+  const opex = column(tab.schema, 'Opex 2026');
+  const row = tab.rows.find(item => item._id === 'ES-0002');
+  const blocked = app.apiSaveProject({
+    mode: 'UPDATE',
+    projectId: 'ES-0002',
+    rowHint: row._row,
+    expectedHeaderSig: tab.headerSig,
+    baseValuesByKey: { [opex.key]: row.v[opex.idx] },
+    valuesByKey: { [opex.key]: '9' }
+  });
+  assert.equal(blocked.ok, false);
+  assert.match(blocked.error, /view only/);
+  assert.equal(sheetCell(master, 'S&S Projects Database', row._row, opex.idx + 1).v, row.v[opex.idx]);
+
+  must(app.apiSetCategoryAccess({ access: { BUDGET: 'ADMIN' } }), 'admins only');
+  state.activeEmail = 'editor.esa@airbus.com';
+  const editorDenied = app.apiSetCategoryAccess({ access: { BUDGET: 'EDIT' } });
+  assert.equal(editorDenied.ok, false);
+  const editorWrite = app.apiSaveProject({
+    mode: 'UPDATE',
+    projectId: 'ES-0002',
+    rowHint: row._row,
+    expectedHeaderSig: tab.headerSig,
+    baseValuesByKey: { [opex.key]: row.v[opex.idx] },
+    valuesByKey: { [opex.key]: '9' }
+  });
+  assert.equal(editorWrite.ok, false);
+  assert.match(editorWrite.error, /administrator/);
+  state.activeEmail = 'admin.deploy@airbus.com';
+  const adminWrite = must(app.apiSaveProject({
+    mode: 'UPDATE',
+    projectId: 'ES-0002',
+    rowHint: row._row,
+    expectedHeaderSig: tab.headerSig,
+    baseValuesByKey: { [opex.key]: row.v[opex.idx] },
+    valuesByKey: { [opex.key]: '9' }
+  }), 'admin budget write');
+  assert.equal(adminWrite.projectRow.v[opex.idx], 9);
+  const cleared = must(app.apiSetCategoryAccess({ access: { BUDGET: 'EDIT' } }), 'reset access');
+  assert.equal(cleared.access.BUDGET, undefined);
 });
 
 console.log(process.exitCode ? 'Stopped on the first failed check.' : passed + ' checks passed.');
