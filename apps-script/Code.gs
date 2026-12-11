@@ -19,7 +19,8 @@ const APP_CONFIG = Object.freeze({
 
   SYS_SHEETS: {
     SNAPSHOTS: '_SYS_SNAPSHOTS',
-    USERS: '_SYS_USERS'
+    USERS: '_SYS_USERS',
+    CATEGORY_ACCESS: '_SYS_CATEGORY_ACCESS'
   },
 
   ROWS: {
@@ -54,7 +55,8 @@ const CACHE_KEYS = Object.freeze({
   LIVE_SCHEMA: 'LIVE_SCHEMA_V6_' + APP_CONFIG.MASTER_SPREADSHEET_ID,
   PROP_SCHEMA: 'PROP_SCHEMA_V6_' + APP_CONFIG.MASTER_SPREADSHEET_ID,
   LIVE_TAB: 'LIVE_TAB_V6_' + APP_CONFIG.MASTER_SPREADSHEET_ID,
-  LAST_WRITE_TS: 'LIVE_WRITE_TS_V6_' + APP_CONFIG.MASTER_SPREADSHEET_ID
+  LAST_WRITE_TS: 'LIVE_WRITE_TS_V6_' + APP_CONFIG.MASTER_SPREADSHEET_ID,
+  CATEGORY_ACCESS: 'CAT_ACCESS_SHEET_V6_' + APP_CONFIG.MASTER_SPREADSHEET_ID
 });
 
 function doGet() {
@@ -261,6 +263,7 @@ const SysModule = (() => {
     }
     ensureSnapshotsSheet_(ss);
     ensureUsersSheet_(ss);
+    ensureCategoryAccessSheet_(ss);
     CacheHelper.putRaw(CACHE_KEYS.INIT_OK, '1', APP_CONFIG.CACHE_TTL_SECONDS);
     return ss;
   }
@@ -310,6 +313,16 @@ const SysModule = (() => {
       if (seed.length > 0) {
         sheet.getRange(2, 1, seed.length, headers.length).setValues(seed);
       }
+      sheet.hideSheet();
+    }
+    return sheet;
+  }
+
+  function ensureCategoryAccessSheet_(ss) {
+    let sheet = ss.getSheetByName(APP_CONFIG.SYS_SHEETS.CATEGORY_ACCESS);
+    if (!sheet) {
+      sheet = ss.insertSheet(APP_CONFIG.SYS_SHEETS.CATEGORY_ACCESS);
+      sheet.getRange(1, 1, 1, 3).setValues([['Category', 'Access', 'UpdatedAt']]).setFontWeight('bold');
       sheet.hideSheet();
     }
     return sheet;
@@ -842,7 +855,7 @@ const AuthModule = (() => {
 })();
 
 const CategoryAccess = (() => {
-  const PROP = 'CAT_ACCESS_V1';
+  const LEGACY_PROP = 'CAT_ACCESS_V1';
 
   function normalizeMode(mode) {
     const value = String(mode || '').trim().toUpperCase();
@@ -850,35 +863,107 @@ const CategoryAccess = (() => {
     return 'EDIT';
   }
 
-  function readMap() {
-    try {
-      const raw = PropertiesService.getScriptProperties().getProperty(PROP);
-      if (!raw) return {};
-      const parsed = JSON.parse(raw);
-      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
-      const clean = {};
-      Object.keys(parsed).forEach(title => {
-        const key = String(title || '').trim();
-        if (!key) return;
-        const mode = normalizeMode(parsed[title]);
-        if (mode !== 'EDIT') clean[key] = mode;
-      });
-      return clean;
-    } catch (_) {
-      return {};
-    }
-  }
-
-  function writeMap(input) {
+  function cleanMap(input) {
     const clean = {};
-    const source = input && typeof input === 'object' ? input : {};
+    const source = input && typeof input === 'object' && !Array.isArray(input) ? input : {};
     Object.keys(source).forEach(title => {
       const key = String(title || '').trim();
       if (!key) return;
       const mode = normalizeMode(source[title]);
       if (mode !== 'EDIT') clean[key] = mode;
     });
-    PropertiesService.getScriptProperties().setProperty(PROP, JSON.stringify(clean));
+    return clean;
+  }
+
+  function parseRows(rows) {
+    const clean = {};
+    (rows || []).forEach(row => {
+      const title = String((row && row[0]) || '').trim();
+      if (!title) return;
+      const mode = normalizeMode(row[1]);
+      if (mode !== 'EDIT') clean[title] = mode;
+    });
+    return clean;
+  }
+
+  function remember_(map) {
+    CacheHelper.putSmallJson(CACHE_KEYS.CATEGORY_ACCESS, { map: map }, APP_CONFIG.META_CACHE_TTL_SECONDS);
+  }
+
+  function forgetLegacy_() {
+    try {
+      const props = PropertiesService.getScriptProperties();
+      if (props.getProperty(LEGACY_PROP) != null) props.deleteProperty(LEGACY_PROP);
+    } catch (_) {}
+  }
+
+  function readLegacy_() {
+    try {
+      const raw = PropertiesService.getScriptProperties().getProperty(LEGACY_PROP);
+      if (!raw) return {};
+      return cleanMap(JSON.parse(raw));
+    } catch (_) {
+      return {};
+    }
+  }
+
+  function readStored_() {
+    const title = APP_CONFIG.SYS_SHEETS.CATEGORY_ACCESS;
+    if (typeof Sheets !== 'undefined' && Sheets.Spreadsheets) {
+      try {
+        const ssId = APP_CONFIG.MASTER_SPREADSHEET_ID;
+        const ssMeta = Sheets.Spreadsheets.get(ssId, { fields: 'sheets(properties(title))' });
+        const found = ((ssMeta && ssMeta.sheets) || []).some(
+          s => s.properties && s.properties.title === title
+        );
+        if (!found) return null;
+        const quoted = "'" + title.replace(/'/g, "''") + "'!A2:B500";
+        const got = Sheets.Spreadsheets.Values.get(ssId, quoted, { valueRenderOption: 'FORMATTED_VALUE' });
+        return parseRows((got && got.values) || []);
+      } catch (err) {
+        console.warn('[CategoryAccess sheet]', err);
+      }
+    }
+    const ss = SysModule.ensureInitialized(true);
+    const sheet = ss.getSheetByName(title);
+    if (!sheet) return null;
+    const last = sheet.getLastRow();
+    if (last < 2) return {};
+    return parseRows(sheet.getRange(2, 1, last - 1, 2).getValues());
+  }
+
+  function readMap() {
+    const cached = CacheHelper.getSmallJson(CACHE_KEYS.CATEGORY_ACCESS);
+    if (cached && cached.map && typeof cached.map === 'object' && !Array.isArray(cached.map)) return cached.map;
+
+    const stored = readStored_();
+    const legacy = readLegacy_();
+    if (stored && Object.keys(stored).length) {
+      forgetLegacy_();
+      remember_(stored);
+      return stored;
+    }
+    if (Object.keys(legacy).length) return writeMap(legacy);
+    const empty = stored || {};
+    remember_(empty);
+    return empty;
+  }
+
+  function writeMap(input) {
+    const clean = cleanMap(input);
+    const ss = SysModule.ensureInitialized(true);
+    const sheet = ss.getSheetByName(APP_CONFIG.SYS_SHEETS.CATEGORY_ACCESS);
+    const nowIso = new Date().toISOString();
+    const rows = Object.keys(clean).map(title => [title, clean[title], nowIso]);
+    const last = sheet.getLastRow();
+    const height = Math.max(last - 1, rows.length);
+    if (height > 0) {
+      const block = [];
+      for (let i = 0; i < height; i++) block.push(rows[i] || ['', '', '']);
+      sheet.getRange(2, 1, height, 3).setValues(block);
+    }
+    forgetLegacy_();
+    remember_(clean);
     return clean;
   }
 
@@ -1529,6 +1614,8 @@ const SnapshotModule = (() => {
           if (sysSnapCopy) copiedSS.deleteSheet(sysSnapCopy);
           const sysUsersCopy = copiedSS.getSheetByName(APP_CONFIG.SYS_SHEETS.USERS);
           if (sysUsersCopy) copiedSS.deleteSheet(sysUsersCopy);
+          const sysAccessCopy = copiedSS.getSheetByName(APP_CONFIG.SYS_SHEETS.CATEGORY_ACCESS);
+          if (sysAccessCopy) copiedSS.deleteSheet(sysAccessCopy);
 
           SpreadsheetApp.flush();
         } catch (copyErr) {
@@ -3518,6 +3605,10 @@ function onEdit(e) {
 
   if (sName === APP_CONFIG.SYS_SHEETS.USERS || sName === APP_CONFIG.SYS_SHEETS.SNAPSHOTS) {
     SysModule.invalidateSystemMeta();
+    return;
+  }
+  if (sName === APP_CONFIG.SYS_SHEETS.CATEGORY_ACCESS) {
+    CacheHelper.removeSmall(CACHE_KEYS.CATEGORY_ACCESS);
     return;
   }
 
