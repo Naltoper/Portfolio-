@@ -149,6 +149,17 @@ check('Index.html pulls Styles in, and both client scripts parse', () => {
   assert.equal(findNextGridTarget(cells, 0, 1, 1, 0).r, 2);
   assert.equal(findNextGridTarget(cells, 0, 0, 0, 1).c, 1);
   assert.equal(findNextGridTarget(cells, 0, 1, 0, 1).r, 1);
+  assert.match(html, /function syncGridEditWindow\(/);
+  assert.match(html, /GRID_EDIT_BUFFER_PX = 400/);
+  assert.match(html, /GRID_EDIT_BUFFER_ROWS = 8/);
+  assert.match(html, /is-grid-idle/);
+  assert.match(html, /projectRowMarkup\(item, i, false,/);
+  assert.match(html, /requestAnimationFrame\(flushGridEditWindowScroll\)/);
+  const toggleSortFn = html.match(/function toggleSort\(sortKey\) \{[\s\S]*?\n    \}/);
+  assert.ok(toggleSortFn, 'toggleSort parses');
+  assert.equal(toggleSortFn[0].includes('applyFiltersAndRender'), false);
+  assert.match(toggleSortFn[0], /syncGridEditWindow\(/);
+  assert.match(toggleSortFn[0], /appendChild/);
   const editableYearColumn = new Function('finColsByYear', 'year', 'metricMode', yearMetric[0] + '\n' + yearCols[0] + '\nreturn editableYearColumn(finColsByYear, year, metricMode);');
   const one = { idx: 4, finMetric: 'OPEX' };
   const two = { idx: 5, finMetric: 'CAPEX_SDP' };
