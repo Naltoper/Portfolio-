@@ -32,7 +32,6 @@ const APP_CONFIG = Object.freeze({
   },
   DROPDOWN_SCAN_ROWS: 8,
   PREVIEW_ROWS: 10,
-  ROW_CHUNK_ROWS: 40,
   ROW_PROBE_SPAN: 2000,
 
   MILESTONES: [
@@ -3147,7 +3146,7 @@ function apiLoadMoreRows(opts) {
 
     const meta = CacheHelper.getSmallJson(CACHE_KEYS.SYS_META);
     const sheetName = (meta && meta.mainSheetName) || APP_CONFIG.MAIN_SHEET_NAME;
-    const endRow = Math.min(lastSheetRow, startRow + APP_CONFIG.ROW_CHUNK_ROWS - 1);
+    const endRow = lastSheetRow;
     const windowRows = FastSheetReader.fetchRowWindow(sheetName, cached.schema, startRow, endRow);
     if (!windowRows) throw new Error('Sheets API is not available.');
 

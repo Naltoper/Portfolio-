@@ -299,24 +299,13 @@ check('a cold open paints the first 10 topics, then pages in the rest', () => {
   assert.equal(mid.initialTab._fromCache, true);
   assert.equal(mid.initialTab.rowsComplete, false);
   assert.equal(mid.initialTab.rows.length, 10);
-  let cursor = first.initialTab.nextSheetRow;
-  let count = first.initialTab.rows.length;
-  let guard = 0;
-  let done = false;
-  while (cursor <= first.initialTab.lastSheetRow && guard < 20) {
-    guard += 1;
-    const page = must(many.app.apiLoadMoreRows({
-      startRow: cursor,
-      lastSheetRow: first.initialTab.lastSheetRow,
-      headerSig: first.initialTab.headerSig
-    }), 'page');
-    count += page.rows.length;
-    cursor = page.nextSheetRow;
-    done = page.rowsComplete;
-    if (done) break;
-  }
-  assert.equal(done, true);
-  assert.equal(count, 25);
+  const page = must(many.app.apiLoadMoreRows({
+    startRow: first.initialTab.nextSheetRow,
+    lastSheetRow: first.initialTab.lastSheetRow,
+    headerSig: first.initialTab.headerSig
+  }), 'rest');
+  assert.equal(page.rowsComplete, true);
+  assert.equal(first.initialTab.rows.length + page.rows.length, 25);
   const warm = must(many.app.apiBootstrap(), 'warm after pages');
   assert.equal(warm.initialTab._fromCache, true);
   assert.equal(warm.initialTab.rows.length, 25);
