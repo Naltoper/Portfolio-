@@ -386,10 +386,11 @@
 
         <div id="admPaneCategories" style="display:none;">
           <div style="font-size:12.5px; color:var(--text-secondary); margin-bottom:14px;">
-            Editable categories can be changed by editors inside their 3Digit scope. View only stays read-only for everyone. Admins only can be changed by administrators.
+            Editable categories can be changed by editors inside their 3Digit scope. View only stays read-only for everyone. Admins only can be changed by administrators. These choices are kept in the script properties, not in a tab of the master sheet.
           </div>
           <div id="categoryAccessList" class="milestone-admin-list"></div>
-          <div style="display:flex; justify-content:flex-end; margin-top:14px;">
+          <div style="display:flex; justify-content:flex-end; align-items:center; gap:10px; margin-top:14px;">
+            <span class="sheet-save-witness" hidden></span>
             <button type="button" class="btn btn-primary-blue" onclick="saveCategoryAccess()">Save category access</button>
           </div>
         </div>
@@ -2360,28 +2361,30 @@
     }
 
     function paintSheetSaveWitness() {
-      const el = document.getElementById('sheetSaveWitness');
-      if (!el) return;
-      if (STATE.sheetWrites > 0) {
-        el.hidden = false;
+      const nodes = document.querySelectorAll('.sheet-save-witness');
+      nodes.forEach(el => {
+        if (STATE.sheetWrites > 0) {
+          el.hidden = false;
+          el.className = 'sheet-save-witness';
+          el.innerHTML = '<span class="sync-inline-spinner"></span><span>Saving…</span>';
+          return;
+        }
+        if (STATE.sheetSaveError) {
+          el.hidden = false;
+          el.className = 'sheet-save-witness is-failed';
+          el.textContent = 'Not saved';
+          return;
+        }
+        if (STATE.sheetSaveFlash) {
+          el.hidden = false;
+          el.className = 'sheet-save-witness is-saved';
+          el.textContent = 'Saved';
+          return;
+        }
+        el.hidden = true;
         el.className = 'sheet-save-witness';
-        el.innerHTML = '<span class="sync-inline-spinner"></span><span>Saving…</span>';
-        return;
-      }
-      if (STATE.sheetSaveError) {
-        el.hidden = false;
-        el.className = 'sheet-save-witness is-failed';
-        el.textContent = 'Not saved';
-        return;
-      }
-      if (STATE.sheetSaveFlash) {
-        el.hidden = false;
-        el.className = 'sheet-save-witness is-saved';
-        el.textContent = 'Saved';
-        return;
-      }
-      el.hidden = true;
-      el.textContent = '';
+        el.textContent = '';
+      });
     }
 
     function enqueueSheetWrite(task) {
@@ -3382,7 +3385,16 @@
       }).join('');
     }
 
-    async function saveCategoryAccess() {
+    function normalizeCategoryAccess(access) {
+      const clean = {};
+      Object.keys(access || {}).forEach(title => {
+        const mode = String(access[title] || '').trim().toUpperCase();
+        if (mode === 'VIEW' || mode === 'ADMIN') clean[title] = mode;
+      });
+      return clean;
+    }
+
+    function saveCategoryAccess() {
       const payload = STATE.tabCache['PROJECTS'];
       const categories = (payload && payload.categories) || [];
       const access = {};
@@ -3390,18 +3402,23 @@
         const selected = document.querySelector('input[name="catAccess' + index + '"]:checked');
         access[cat.title] = selected ? selected.value : 'EDIT';
       });
-      setBusy(true, 'Saving category access…', '');
-      try {
-        const res = await callServer('apiSetCategoryAccess', { access: access });
-        STATE.categoryAccess = res.access || {};
-        renderCategoryAccessList();
-        if (STATE.activeTabId === 'PROJECTS') applyFiltersAndRender();
-        showToast(res.message || 'Category access saved.', 'success');
-      } catch (err) {
-        showToast(err.message || String(err), 'error', 7000);
-      } finally {
-        setBusy(false);
-      }
+      const nextAccess = normalizeCategoryAccess(access);
+      const previousAccess = STATE.categoryAccess;
+      STATE.categoryAccess = nextAccess;
+      if (STATE.activeTabId === 'PROJECTS') applyFiltersAndRender();
+      enqueueSheetWrite(async () => {
+        try {
+          const res = await callServer('apiSetCategoryAccess', { access: access });
+          STATE.categoryAccess = res.access || {};
+          renderCategoryAccessList();
+          if (STATE.activeTabId === 'PROJECTS') applyFiltersAndRender();
+        } catch (err) {
+          STATE.categoryAccess = previousAccess;
+          renderCategoryAccessList();
+          if (STATE.activeTabId === 'PROJECTS') applyFiltersAndRender();
+          throw err;
+        }
+      });
     }
 
     function renderAdminMilestoneCards() {
