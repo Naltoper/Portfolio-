@@ -107,6 +107,11 @@ check('Index.html pulls Styles in, and both client scripts parse', () => {
   assert.match(html, /yearSubcategoryLabel/);
   assert.match(html, /function loadRemainingRows/);
   assert.match(html, /apiLoadMoreRows/);
+  const refreshFn = html.match(/async function refreshCurrentTab\(\) \{[\s\S]*?\n    \}/);
+  assert.ok(refreshFn);
+  assert.equal(refreshFn[0].includes('setBusy'), false);
+  assert.match(refreshFn[0], /runInitialLiveSync\(\)/);
+  assert.match(refreshFn[0], /loadRemainingRows\(\)/);
   assert.match(html, /is-year-line/);
   const yearLabel = html.match(/function yearSubcategoryLabel\(title\) \{[\s\S]*?\n    \}/);
   assert.ok(yearLabel);

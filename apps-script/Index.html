@@ -414,6 +414,7 @@
       isSyncingLive: false,
       rowsLoading: false,
       rowLoadSeq: 0,
+      liveSyncSeq: 0,
       liveSyncError: '',
 
       appInfo: {},
@@ -596,6 +597,7 @@
     }
 
     async function runInitialLiveSync() {
+      const syncSeq = ++STATE.liveSyncSeq;
       const seqAtStart = STATE.authMutationSeq;
       STATE.isSyncingLive = true;
       STATE.liveSyncError = '';
@@ -605,6 +607,7 @@
 
       try {
         const res = await callServer('apiSyncLiveState');
+        if (syncSeq !== STATE.liveSyncSeq) return false;
         if (STATE.authMutationSeq === seqAtStart) {
           STATE.user = res.user;
           STATE.realUser = res.realUser;
@@ -648,7 +651,9 @@
             }
           }
         }
+        return true;
       } catch (syncErr) {
+        if (syncSeq !== STATE.liveSyncSeq) return false;
         STATE.isLiveSynced = false;
         STATE.isSyncingLive = false;
         STATE.liveSyncError = syncErr.message || 'Verification failed';
@@ -657,6 +662,7 @@
           applyFiltersAndRender();
         }
         showToast('Master Sheet verification failed — editing remains locked. Click Refresh to retry.', 'error', 7000);
+        return false;
       }
     }
 
@@ -980,46 +986,28 @@
         showToast('A save is still writing to the sheet.', 'info', 4000);
         return;
       }
-      STATE.rowLoadSeq += 1;
-      STATE.rowsLoading = false;
       const tabId = STATE.activeTabId;
       if (tabId !== 'PROJECTS') {
         enqueueSheetWrite(() => refreshSnapshotTab(tabId), 'Loading…');
         return;
       }
-      setBusy(true, 'Refreshing data…', 'Verifying Master Sheet columns, rows, and permissions');
-      try {
-        if (tabId === 'PROJECTS') {
-          const res = await callServer('apiSyncLiveState', { forceSchema: true });
-          STATE.user = res.user;
-          STATE.realUser = res.realUser;
-          STATE.demoOverride = res.demoOverride;
-          STATE.milestones = res.milestones || STATE.milestones;
-          STATE.appInfo = res.appInfo || STATE.appInfo;
-          STATE.tabCache['PROJECTS'] = res.liveTab;
-          if (res.categoryAccess) STATE.categoryAccess = res.categoryAccess;
-          STATE.isLiveSynced = true;
-          STATE.isSyncingLive = false;
-          STATE.liveSyncError = '';
-
-          renderTopbarUser();
-          renderMilestoneTabs();
-          activateTabPayload(res.liveTab, false);
-        }
+      // Same path as a page reload after the first paint: keep the rows on
+      // screen, show the orange bar, and finish the sheet read behind it.
+      const payload = STATE.tabCache['PROJECTS'];
+      const stillPaging = Boolean(payload && payload.rowsComplete === false);
+      STATE.rowsLoading = stillPaging;
+      STATE.isLiveSynced = false;
+      STATE.isSyncingLive = true;
+      STATE.liveSyncError = '';
+      if (payload) renderContextBanner(payload);
+      if (stillPaging) {
+        await loadRemainingRows();
+        return;
+      }
+      STATE.rowLoadSeq += 1;
+      const ok = await runInitialLiveSync();
+      if (ok && STATE.activeTabId === 'PROJECTS') {
         showToast('Data synchronized with Google Sheets.', 'success');
-      } catch (err) {
-        if (tabId === 'PROJECTS') {
-          STATE.isLiveSynced = false;
-          STATE.isSyncingLive = false;
-          STATE.liveSyncError = err.message || 'Refresh failed';
-          if (STATE.tabCache['PROJECTS']) {
-            renderContextBanner(STATE.tabCache['PROJECTS']);
-            applyFiltersAndRender();
-          }
-        }
-        showToast(err.message, 'error');
-      } finally {
-        setBusy(false);
       }
     }
 
