@@ -35,6 +35,7 @@ const APP_CONFIG = Object.freeze({
   ROW_PROBE_SPAN: 2000,
 
   MILESTONES: [
+    { id: 'REQUEST', label: 'request', period: 'Before OP',                 order: 0 },
     { id: 'OP',      label: 'OP',      period: 'January',                   order: 1 },
     { id: 'FC1',     label: 'FC1',     period: 'February • Call For Proj.', order: 2 },
     { id: 'FC2',     label: 'FC2',     period: 'May',                       order: 3 },
@@ -270,16 +271,22 @@ const SysModule = (() => {
     }
 
     const lastRow = sheet.getLastRow();
+    const seen = {};
     if (lastRow >= 2) {
       const existing = sheet.getRange(2, 1, lastRow - 1, 3).getDisplayValues();
       for (let i = 0; i < existing.length; i++) {
         const id = (existing[i][0] || '').trim().toUpperCase();
+        if (id) seen[id] = true;
         const cfg = APP_CONFIG.MILESTONES.find(m => m.id === id);
         if (cfg && (existing[i][1] !== cfg.label || existing[i][2] !== cfg.period)) {
           sheet.getRange(i + 2, 2, 1, 2).setValues([[cfg.label, cfg.period]]);
         }
       }
     }
+    APP_CONFIG.MILESTONES.forEach(cfg => {
+      if (seen[cfg.id]) return;
+      sheet.appendRow([cfg.id, cfg.label, cfg.period, cfg.order, 'LOCKED', '', '', '', '']);
+    });
     return sheet;
   }
 
@@ -1325,6 +1332,18 @@ const SchemaModule = (() => {
 })();
 
 
+function resolvedMilestoneOrder_(cfg, rawOrder, fallback) {
+  if (cfg && typeof cfg.order === 'number' && !isNaN(cfg.order)) return cfg.order;
+  const parsed = parseInt(rawOrder, 10);
+  return isNaN(parsed) ? fallback : parsed;
+}
+
+function compareMilestoneTabs_(a, b) {
+  if (a.order !== b.order) return a.order - b.order;
+  if (a.isLive === b.isLive) return 0;
+  return a.isLive ? -1 : 1;
+}
+
 // ============================================================================
 // BLOCK 6: ADMIN SNAPSHOT ENGINE (WITH DATAVALIDATION NEUTRALIZATION)
 // ============================================================================
@@ -1365,7 +1384,7 @@ const SnapshotModule = (() => {
         id,
         label: (cfg && cfg.label) || r[1] || id,
         period: (cfg && cfg.period) || r[2] || '',
-        order: (cfg && cfg.order) || parseInt(r[3], 10) || (i + 1),
+        order: resolvedMilestoneOrder_(cfg, r[3], i + 1),
         isLive: false,
         status: (r[4] || 'LOCKED').trim().toUpperCase(),
         fileId: (r[5] || '').trim(),
@@ -1382,7 +1401,7 @@ const SnapshotModule = (() => {
       });
     });
 
-    return tabs.sort((a, b) => a.order - b.order);
+    return tabs.sort(compareMilestoneTabs_);
   }
 
   function listMilestones(ssOpt, forceRefresh) {
@@ -1599,7 +1618,7 @@ const FastSheetReader = (() => {
         id,
         label: (cfg && cfg.label) || r[1] || id,
         period: (cfg && cfg.period) || r[2] || '',
-        order: (cfg && cfg.order) || parseInt(r[3], 10) || (i + 1),
+        order: resolvedMilestoneOrder_(cfg, r[3], i + 1),
         isLive: false,
         status: String(r[4] || 'LOCKED').trim().toUpperCase(),
         fileId: String(r[5] || '').trim(),
@@ -1616,7 +1635,7 @@ const FastSheetReader = (() => {
       });
     });
 
-    return tabs.sort((a, b) => a.order - b.order);
+    return tabs.sort(compareMilestoneTabs_);
   }
 
   function parseUsersRows_(rows) {
@@ -1977,6 +1996,14 @@ const FastSheetReader = (() => {
       const topFormatted = (vRanges[0] && vRanges[0].values) || [];
       const snapRows = (vRanges[1] && vRanges[1].values) || [];
       const userRows = (vRanges[2] && vRanges[2].values) || [];
+      const seenMilestone = {};
+      for (let i = 0; i < snapRows.length; i++) {
+        const id = String((snapRows[i] && snapRows[i][0]) || '').trim().toUpperCase();
+        if (id) seenMilestone[id] = true;
+      }
+      if (APP_CONFIG.MILESTONES.some(cfg => !seenMilestone[cfg.id])) {
+        SysModule.ensureInitialized(true);
+      }
 
       const previewLimit = Math.max(0, Number(opts && opts.previewRows) || 0);
       let unformattedGrid;

@@ -224,9 +224,18 @@ check('bootstrap reads the stand-in sheet through the Sheets API path', () => {
   assert.equal(boot.user.isAdmin, true);
   assert.equal(boot.realUser.email, 'admin.deploy@airbus.com');
   assert.equal(boot.initialTab.rows.length, 3);
-  assert.equal(boot.milestones.length, 6);
+  assert.equal(boot.milestones.length, 7);
   assert.equal(boot.milestones[0].id, 'PROJECTS');
   assert.equal(boot.milestones[0].label, 'Topics');
+  assert.equal(
+    boot.milestones.map(item => item.id).join(','),
+    'PROJECTS,REQUEST,OP,FC1,FC2,FC3,LANDING'
+  );
+  const requestTab = boot.milestones.find(item => item.id === 'REQUEST');
+  assert.equal(requestTab.label, 'request');
+  assert.equal(requestTab.order, 0);
+  assert.equal(requestTab.status, 'LOCKED');
+  assert.equal(boot.milestones[boot.milestones.findIndex(item => item.id === 'REQUEST') + 1].id, 'OP');
   assert.equal(boot.appInfo.mainSheetName, 'S&S Projects Database');
   assert.ok(boot.initialTab.missingRoles.includes('TOPIC_TYPE'));
   assert.equal(boot.milestones.find(item => item.id === 'FC1').status, 'LOCKED');
@@ -598,6 +607,15 @@ check('a manual ID edit warns on a bad format and on a duplicate', () => {
   assert.equal(booted.initialTab.rows.length, 3);
   assert.ok(fresh.master.sheets.some(sheet => sheet.name === '_SYS_USERS'));
   assert.ok(fresh.master.sheets.some(sheet => sheet.name === '_SYS_SNAPSHOTS'));
+  assert.equal(sheetCell(fresh.master, '_SYS_SNAPSHOTS', 2, 1).v, 'REQUEST');
+  assert.equal(sheetCell(fresh.master, '_SYS_SNAPSHOTS', 2, 2).v, 'request');
+  assert.equal(sheetCell(fresh.master, '_SYS_SNAPSHOTS', 2, 4).v, 0);
+  assert.equal(sheetCell(fresh.master, '_SYS_SNAPSHOTS', 2, 5).v, 'LOCKED');
+  assert.equal(sheetCell(fresh.master, '_SYS_SNAPSHOTS', 3, 1).v, 'OP');
+  assert.equal(
+    booted.milestones.map(item => item.id).join(','),
+    'PROJECTS,REQUEST,OP,FC1,FC2,FC3,LANDING'
+  );
   const ss = fresh.sandbox.SpreadsheetApp.getActiveSpreadsheet();
   const sheet = ss.getSheetByName('S&S Projects Database');
   sheet.getRange(6, 1).setValue('abc');
@@ -614,6 +632,33 @@ check('the live sync entry point still returns the projects after the edits', ()
   assert.equal(live.isLiveSynced, true);
   assert.ok(live.liveTab.rows.some(row => row._id === 'ES-0005'));
   assert.ok(live.liveTab.rows.some(row => row.v[column(schema, 'Project Name').idx] === 'Avionics bay 2'));
+});
+
+check('an existing snapshot sheet gains request before OP without moving current rows', () => {
+  const legacy = loadApp(buildShiftedTopicWorkbook());
+  assert.equal(sheetCell(legacy.master, '_SYS_SNAPSHOTS', 2, 1).v, 'OP');
+  const opened = must(legacy.app.apiBootstrap(), 'legacy snapshots');
+  assert.equal(sheetCell(legacy.master, '_SYS_SNAPSHOTS', 2, 1).v, 'OP');
+  assert.equal(sheetCell(legacy.master, '_SYS_SNAPSHOTS', 2, 2).v, 'OP');
+  assert.equal(sheetCell(legacy.master, '_SYS_SNAPSHOTS', 2, 4).v, 1);
+  const snap = legacy.master.sheets.find(sheet => sheet.name === '_SYS_SNAPSHOTS');
+  const requestRow = snap.cells.find(line => line && line[0] && line[0].v === 'REQUEST');
+  assert.ok(requestRow);
+  assert.equal(requestRow[1].v, 'request');
+  assert.equal(requestRow[2].v, 'Before OP');
+  assert.equal(Number(requestRow[3].v), 0);
+  assert.equal(requestRow[4].v, 'LOCKED');
+  assert.equal(
+    opened.milestones.map(item => item.id).join(','),
+    'PROJECTS,REQUEST,OP,FC1,FC2,FC3,LANDING'
+  );
+  const reread = must(legacy.app.apiAdminMilestoneAction({ milestoneId: 'OP', action: 'LOCK' }), 'reread milestones');
+  assert.equal(
+    reread.milestones.map(item => item.id).join(','),
+    'PROJECTS,REQUEST,OP,FC1,FC2,FC3,LANDING'
+  );
+  assert.equal(reread.milestones.find(item => item.id === 'REQUEST').order, 0);
+  assert.equal(reread.milestones[reread.milestones.findIndex(item => item.id === 'REQUEST') + 1].id, 'OP');
 });
 
 check('a renamed master tab is found by sheet id, and a foreign tab is not', () => {

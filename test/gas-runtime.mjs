@@ -865,6 +865,7 @@ export function buildWorkbook({ withSystemSheets, projects }) {
     };
     putRow(snapshots, 1, ['MilestoneId', 'Label', 'Period', 'Order', 'Status', 'FileId', 'FileUrl', 'FrozenAt', 'FrozenBy']);
     const milestones = [
+      ['REQUEST', 'request', 'Before OP', 0],
       ['OP', 'OP', 'January', 1],
       ['FC1', 'FC1', 'February • Call For Proj.', 2],
       ['FC2', 'FC2', 'May', 3],
