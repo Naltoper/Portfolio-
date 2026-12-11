@@ -877,11 +877,13 @@
         if (idx > 0) parts.push('<span class="m-step-arrow">›</span>');
         const isLocked = !m.isLive && m.status !== 'UNLOCKED';
         const isActive = STATE.activeTabId === m.id;
+        const adminCanOpen = isLocked && Boolean(STATE.user && STATE.user.isAdmin);
 
-        const cls = ['m-tab', m.isLive ? 'is-live' : '', isActive ? 'is-active' : '', isLocked ? 'is-locked' : ''].filter(Boolean).join(' ');
+        const cls = ['m-tab', m.isLive ? 'is-live' : '', isActive ? 'is-active' : '', isLocked ? 'is-locked' : '', adminCanOpen ? 'is-admin-locked' : ''].filter(Boolean).join(' ');
         let iconHtml = '';
         let tagHtml = '';
         let subText = escHtml(m.period || '');
+        let titleAttr = '';
 
         if (m.isLive) {
           iconHtml = '<span class="live-dot"></span>';
@@ -890,6 +892,12 @@
         } else if (isLocked) {
           iconHtml = svgLockIcon();
           tagHtml = '<span class="m-status-tag tag-locked">Locked</span>';
+          if (adminCanOpen) {
+            subText = 'Click to manage';
+            titleAttr = ' title="Open this milestone in Administration"';
+          } else {
+            titleAttr = ' title="Locked by the administrator"';
+          }
         } else {
           iconHtml = svgCameraIcon();
           tagHtml = '<span class="m-status-tag tag-snap">Frozen</span>';
@@ -897,7 +905,7 @@
         }
 
         parts.push(
-          '<button type="button" class="' + cls + '" onclick="onMilestoneTabClick(\'' + escAttr(m.id) + '\')">' +
+          '<button type="button" class="' + cls + '"' + titleAttr + ' onclick="onMilestoneTabClick(\'' + escAttr(m.id) + '\')">' +
             '<div class="m-tab-top"><span class="m-tab-label">' + iconHtml + escHtml(m.label) + '</span>' + tagHtml + '</div>' +
             '<div class="m-tab-sub">' + subText + '</div>' +
           '</button>'
