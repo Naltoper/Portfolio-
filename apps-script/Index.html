@@ -1908,7 +1908,7 @@
       const key = ev.key;
       if (key === 'Enter') return { dRow: ev.shiftKey ? -1 : 1, dCol: 0 };
       if (key === 'Tab') return { dRow: 0, dCol: ev.shiftKey ? -1 : 1 };
-      if (el && el.tagName === 'SELECT') return null;
+      if (el && el.tagName === 'SELECT' && (ev.altKey || ev.ctrlKey || ev.metaKey)) return null;
       if (key === 'ArrowDown') return { dRow: 1, dCol: 0 };
       if (key === 'ArrowUp') return { dRow: -1, dCol: 0 };
       if (key !== 'ArrowLeft' && key !== 'ArrowRight') return null;
