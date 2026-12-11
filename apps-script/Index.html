@@ -328,6 +328,9 @@
         <button type="button" id="admTabUsers" class="admin-subtab" onclick="switchAdminSubtab('USERS')">
           2. Users &amp; 3Digit Scopes (_SYS_USERS)
         </button>
+        <button type="button" id="admTabCategories" class="admin-subtab" onclick="switchAdminSubtab('CATEGORIES')">
+          3. Category access
+        </button>
       </div>
 
       <div class="admin-body">
@@ -380,6 +383,16 @@
             <tbody id="usersTableBody"></tbody>
           </table>
         </div>
+
+        <div id="admPaneCategories" style="display:none;">
+          <div style="font-size:12.5px; color:var(--text-secondary); margin-bottom:14px;">
+            Editable categories can be changed by editors inside their 3Digit scope. View only stays read-only for everyone. Admins only can be changed by administrators.
+          </div>
+          <div id="categoryAccessList" class="milestone-admin-list"></div>
+          <div style="display:flex; justify-content:flex-end; margin-top:14px;">
+            <button type="button" class="btn btn-primary-blue" onclick="saveCategoryAccess()">Save category access</button>
+          </div>
+        </div>
       </div>
     </div>
   </div>
@@ -416,6 +429,7 @@
       gridSaving: false,
       gridSavedFlash: false,
       gridPending: {},
+      categoryAccess: {},
 
       modal: {
         isOpen: false,
@@ -478,6 +492,7 @@
         STATE.milestones = boot.milestones || [];
         STATE.appInfo = boot.appInfo || {};
         STATE.tabCache['PROJECTS'] = boot.initialTab;
+        STATE.categoryAccess = boot.categoryAccess || {};
         STATE.activeTabId = 'PROJECTS';
 
         STATE.rowsLoading = Boolean(boot.initialTab && boot.initialTab.rowsComplete === false);
@@ -597,6 +612,7 @@
         STATE.milestones = res.milestones || STATE.milestones;
         STATE.appInfo = res.appInfo || STATE.appInfo;
         STATE.tabCache['PROJECTS'] = res.liveTab;
+        if (res.categoryAccess) STATE.categoryAccess = res.categoryAccess;
         STATE.isLiveSynced = true;
         STATE.isSyncingLive = false;
         STATE.liveSyncError = '';
@@ -808,6 +824,20 @@
       return Boolean(STATE.isLiveSynced && !STATE.isSyncingLive && !STATE.liveSyncError);
     }
 
+    function categoryAccessMode(title) {
+      const map = STATE.categoryAccess || {};
+      const mode = map[String(title || '').trim()];
+      if (mode === 'VIEW' || mode === 'ADMIN') return mode;
+      return 'EDIT';
+    }
+
+    function canUserEditCategory(title) {
+      const mode = categoryAccessMode(title);
+      if (mode === 'VIEW') return false;
+      if (mode === 'ADMIN') return Boolean(STATE.user && (STATE.user.isAdmin || STATE.user.role === 'ADMIN'));
+      return true;
+    }
+
     function canUserEdit3d(target3d) {
       const u = STATE.user;
       if (!u) return false;
@@ -927,6 +957,7 @@
           STATE.milestones = res.milestones || STATE.milestones;
           STATE.appInfo = res.appInfo || STATE.appInfo;
           STATE.tabCache['PROJECTS'] = res.liveTab;
+          if (res.categoryAccess) STATE.categoryAccess = res.categoryAccess;
           STATE.isLiveSynced = true;
           STATE.isSyncingLive = false;
           STATE.liveSyncError = '';
@@ -1799,7 +1830,7 @@
     }
 
     function gridCanEditCol(col, row, rowEditable) {
-      return Boolean(rowEditable && col && !col.isPrimaryKey && !col.isSnapshotReadOnly && !rowHasFormula(row, col));
+      return Boolean(rowEditable && col && !col.isPrimaryKey && !col.isSnapshotReadOnly && !rowHasFormula(row, col) && canUserEditCategory(col.catL1));
     }
 
     function renderGridOrStatic(col, row, raw, rowEditable, payload, rows, gridR, slot, fallback) {
@@ -2901,9 +2932,13 @@
           );
         }).join('');
 
+        const catMode = categoryAccessMode(cat.title);
+        const catLock = catMode === 'VIEW'
+          ? '<span class="chip chip-neutral">View only</span>'
+          : (catMode === 'ADMIN' ? '<span class="chip chip-purple">Admins only</span>' : '');
         return (
           '<section class="cat-section" data-sec-cat="' + escAttr(cat.id) + '">' +
-            '<div class="cat-section-header"><div class="cat-section-title">' + escHtml(cat.title) + '</div></div>' +
+            '<div class="cat-section-header"><div class="cat-section-title">' + escHtml(cat.title) + '</div>' + catLock + '</div>' +
             subBlocksHtml +
           '</section>'
         );
@@ -2922,13 +2957,17 @@
 
     function renderModalFieldShell(col, canEditModal, mode, projectRow, distinct3Digits) {
       const hasFormula = isColFormulaForModal(col, mode, projectRow);
-      const fieldDisabled = !canEditModal || col.isSnapshotReadOnly || col.isPrimaryKey || hasFormula;
+      const categoryMode = categoryAccessMode(col.catL1);
+      const categoryLocked = !canUserEditCategory(col.catL1);
+      const fieldDisabled = !canEditModal || col.isSnapshotReadOnly || col.isPrimaryKey || hasFormula || categoryLocked;
       const disAttr = fieldDisabled ? ' disabled' : '';
       const spanClass = col.type === 'textarea' ? ' span-full' : '';
 
       let badgeRight = '<span class="col-ref-tag">' + escHtml(col.colLetter) + '</span>';
       if (hasFormula) badgeRight = '<span class="formula-tag">fx Sheet Formula</span> ' + badgeRight;
       else if (col.isPrimaryKey) badgeRight = '<span class="formula-tag">Key ID</span> ' + badgeRight;
+      else if (categoryMode === 'VIEW') badgeRight = '<span class="formula-tag">View only</span> ' + badgeRight;
+      else if (categoryMode === 'ADMIN' && categoryLocked) badgeRight = '<span class="formula-tag">Admins only</span> ' + badgeRight;
 
       let controlHtml = '';
       const idAttr = 'id="f_col_' + col.idx + '" data-col-idx="' + col.idx + '"';
@@ -3306,13 +3345,63 @@
     }
 
     async function switchAdminSubtab(tab) {
-      const isM = tab === 'MILESTONES';
-      document.getElementById('admTabMilestones').classList.toggle('is-active', isM);
-      document.getElementById('admTabUsers').classList.toggle('is-active', !isM);
-      document.getElementById('admPaneMilestones').style.display = isM ? 'block' : 'none';
-      document.getElementById('admPaneUsers').style.display = isM ? 'none' : 'block';
-      if (!isM) renderPendingUsers_();
-      if (!isM && !STATE.adminUsers.length) await loadAdminUsers();
+      const panes = {
+        MILESTONES: ['admTabMilestones', 'admPaneMilestones'],
+        USERS: ['admTabUsers', 'admPaneUsers'],
+        CATEGORIES: ['admTabCategories', 'admPaneCategories']
+      };
+      Object.keys(panes).forEach(key => {
+        document.getElementById(panes[key][0]).classList.toggle('is-active', key === tab);
+        document.getElementById(panes[key][1]).style.display = key === tab ? 'block' : 'none';
+      });
+      if (tab === 'USERS') {
+        renderPendingUsers_();
+        if (!STATE.adminUsers.length) await loadAdminUsers();
+      }
+      if (tab === 'CATEGORIES') renderCategoryAccessList();
+    }
+
+    function renderCategoryAccessList() {
+      const host = document.getElementById('categoryAccessList');
+      const payload = STATE.tabCache['PROJECTS'];
+      const categories = (payload && payload.categories) || [];
+      if (!categories.length) {
+        host.innerHTML = '<div style="color:var(--text-muted);">Categories appear once the Topics sheet has loaded.</div>';
+        return;
+      }
+      host.innerHTML = categories.map((cat, index) => {
+        const mode = categoryAccessMode(cat.title);
+        const count = cat.subGroups.reduce((acc, sg) => acc + sg.colIndices.length, 0);
+        const choice = (value, label) =>
+          '<label class="cat-access-choice"><input type="radio" name="catAccess' + index + '" value="' + value + '"' +
+          (mode === value ? ' checked' : '') + '> ' + label + '</label>';
+        return '<div class="milestone-admin-card"><div class="mac-info"><div class="mac-title"><span>' + escHtml(cat.title) +
+          '</span></div><div class="mac-meta">' + count + ' column' + (count === 1 ? '' : 's') + '</div></div><div class="cat-access-choices">' +
+          choice('EDIT', 'Editable') + choice('VIEW', 'View only') + choice('ADMIN', 'Admins only') +
+          '</div></div>';
+      }).join('');
+    }
+
+    async function saveCategoryAccess() {
+      const payload = STATE.tabCache['PROJECTS'];
+      const categories = (payload && payload.categories) || [];
+      const access = {};
+      categories.forEach((cat, index) => {
+        const selected = document.querySelector('input[name="catAccess' + index + '"]:checked');
+        access[cat.title] = selected ? selected.value : 'EDIT';
+      });
+      setBusy(true, 'Saving category access…', '');
+      try {
+        const res = await callServer('apiSetCategoryAccess', { access: access });
+        STATE.categoryAccess = res.access || {};
+        renderCategoryAccessList();
+        if (STATE.activeTabId === 'PROJECTS') applyFiltersAndRender();
+        showToast(res.message || 'Category access saved.', 'success');
+      } catch (err) {
+        showToast(err.message || String(err), 'error', 7000);
+      } finally {
+        setBusy(false);
+      }
     }
 
     function renderAdminMilestoneCards() {

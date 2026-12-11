@@ -21,6 +21,7 @@ const RPC_FUNCTIONS = [
   'apiSaveProject',
   'apiAdminMilestoneAction',
   'apiAdminUsersAction',
+  'apiSetCategoryAccess',
   'apiSearchPeople'
 ];
 
