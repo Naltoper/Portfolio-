@@ -76,7 +76,7 @@ function include(filename) {
 // ============================================================================
 const CacheHelper = (() => {
   const CHUNK_SIZE = 42000;
-  const MAX_CHUNKS = 22;
+  const MAX_CHUNKS = 120;
   const PROP_CHUNK_SIZE = 7500;
   const MAX_PROP_CHUNKS = 14;
 
@@ -127,13 +127,18 @@ const CacheHelper = (() => {
       const metaRaw = cache.get(baseKey + '__META');
       if (!metaRaw) return null;
       const meta = JSON.parse(metaRaw);
-      const keys = [];
-      for (let i = 0; i < meta.chunks; i++) keys.push(baseKey + '__' + i);
-      const map = cache.getAll(keys);
+      if (!meta.chunks) return null;
       let fullStr = '';
-      for (let i = 0; i < meta.chunks; i++) {
-        if (map[baseKey + '__' + i] == null) return null;
-        fullStr += map[baseKey + '__' + i];
+      for (let start = 0; start < meta.chunks; start += 20) {
+        const keys = [];
+        const end = Math.min(meta.chunks, start + 20);
+        for (let i = start; i < end; i++) keys.push(baseKey + '__' + i);
+        const map = cache.getAll(keys);
+        for (let i = start; i < end; i++) {
+          const part = map[baseKey + '__' + i];
+          if (part == null) return null;
+          fullStr += part;
+        }
       }
       return JSON.parse(fullStr);
     } catch (_) {
@@ -144,14 +149,17 @@ const CacheHelper = (() => {
   function putJson(baseKey, dataObj, ttlSeconds) {
     try {
       const jsonStr = JSON.stringify(dataObj);
-      const totalChunks = Math.ceil(jsonStr.length / CHUNK_SIZE);
+      const totalChunks = Math.ceil(jsonStr.length / CHUNK_SIZE) || 1;
       if (totalChunks > MAX_CHUNKS) return false;
-      const entries = {};
+      const cache = CacheService.getScriptCache();
+      const ttl = ttlSeconds || APP_CONFIG.CACHE_TTL_SECONDS;
+      // Hide the previous value until every piece is stored. One putAll of the
+      // whole table is rejected once the pieces together pass the cache limit.
+      cache.put(baseKey + '__META', JSON.stringify({ chunks: 0, ts: Date.now() }), ttl);
       for (let i = 0; i < totalChunks; i++) {
-        entries[baseKey + '__' + i] = jsonStr.slice(i * CHUNK_SIZE, (i + 1) * CHUNK_SIZE);
+        cache.put(baseKey + '__' + i, jsonStr.slice(i * CHUNK_SIZE, (i + 1) * CHUNK_SIZE), ttl);
       }
-      entries[baseKey + '__META'] = JSON.stringify({ chunks: totalChunks, ts: Date.now() });
-      CacheService.getScriptCache().putAll(entries, ttlSeconds || APP_CONFIG.CACHE_TTL_SECONDS);
+      cache.put(baseKey + '__META', JSON.stringify({ chunks: totalChunks, ts: Date.now() }), ttl);
       return true;
     } catch (_) {
       return false;
@@ -2297,7 +2305,11 @@ const ProjectModule = (() => {
         }
       }
 
-      const fastBundle = FastSheetReader.fetchMasterBundle({ forceSchema });
+      const previewOnly = Boolean(opts && opts.previewOnly);
+      const fastBundle = FastSheetReader.fetchMasterBundle({
+        forceSchema,
+        previewRows: previewOnly ? APP_CONFIG.PREVIEW_ROWS : 0
+      });
       if (fastBundle && fastBundle.liveTab) {
         return fastBundle.liveTab;
       }
@@ -2307,21 +2319,27 @@ const ProjectModule = (() => {
       const liveSheet = SysModule.resolveMainSheet(ssMaster);
       if (!liveSheet) throw new Error('Sheet "' + APP_CONFIG.MAIN_SHEET_NAME + '" not found.');
 
-      let dataset = readSheetDataset_(liveSheet, false, ssMaster.getSpreadsheetTimeZone(), { forceSchema });
-      const lastWriteTs = Number(CacheHelper.getRaw(CACHE_KEYS.LAST_WRITE_TS) || 0);
-      if (lastWriteTs > readStartTs) {
-        dataset = readSheetDataset_(liveSheet, false, ssMaster.getSpreadsheetTimeZone(), { forceSchema: false });
+      const readOpts = {
+        forceSchema,
+        maxDataRows: previewOnly ? APP_CONFIG.PREVIEW_ROWS : 0
+      };
+      let dataset = readSheetDataset_(liveSheet, false, ssMaster.getSpreadsheetTimeZone(), readOpts);
+      if (!previewOnly) {
+        const lastWriteTs = Number(CacheHelper.getRaw(CACHE_KEYS.LAST_WRITE_TS) || 0);
+        if (lastWriteTs > readStartTs) {
+          dataset = readSheetDataset_(liveSheet, false, ssMaster.getSpreadsheetTimeZone(), { forceSchema: false });
+        }
+        const nowTs = Date.now();
+        CacheHelper.putJson(CACHE_KEYS.LIVE_TAB, { ...dataset, _cachedAt: nowTs }, APP_CONFIG.LIVE_CACHE_TTL_SECONDS);
+        dataset._cachedAt = nowTs;
       }
-
-      const nowTs = Date.now();
-      CacheHelper.putJson(CACHE_KEYS.LIVE_TAB, { ...dataset, _cachedAt: nowTs }, APP_CONFIG.LIVE_CACHE_TTL_SECONDS);
 
       return {
         tabId: 'PROJECTS',
         isReadOnlyTab: false,
         snapshotInfo: null,
         _fromCache: false,
-        _cachedAt: nowTs,
+        _cachedAt: dataset._cachedAt || Date.now(),
         ...dataset
       };
     }
@@ -2374,9 +2392,12 @@ const ProjectModule = (() => {
     const formatDateFast = makeDateFormatter_(tz);
     const lastCol = sheet.getLastColumn();
     const maxSheetRow = sheet.getLastRow();
+    const maxDataRows = Math.max(0, Number(opts && opts.maxDataRows) || 0);
 
     let actualLastRow = maxSheetRow;
-    if (maxSheetRow > APP_CONFIG.ROWS.DATA_START + 50) {
+    if (maxDataRows > 0) {
+      actualLastRow = Math.min(maxSheetRow, APP_CONFIG.ROWS.DATA_START + maxDataRows - 1);
+    } else if (maxSheetRow > APP_CONFIG.ROWS.DATA_START + 50) {
       const checkCols = Math.min(5, lastCol);
       const idNameProbe = sheet
         .getRange(APP_CONFIG.ROWS.DATA_START, 1, maxSheetRow - APP_CONFIG.ROWS.DATA_START + 1, checkCols)
@@ -2961,14 +2982,17 @@ function apiBootstrap() {
       };
     }
 
-    // 3. Fallback path (first initialization of hidden system sheets via SpreadsheetApp)
+    // 3. Sheets API unavailable. A full SpreadsheetApp read here is what keeps the
+    // loader up on a versioned deployment. Return the first rows and let the
+    // client finish the read behind the orange bar, same as a cache hit.
     const ss = SysModule.ensureInitialized(true);
     const meta = SysModule.getSystemMeta(true, ss);
     const auth = AuthModule.getAuthContext(ss, meta.users);
     const initialTab = ProjectModule.getTabPayload('PROJECTS', auth.effectiveUser, {
       ss,
       milestones: meta.milestones,
-      forceRefresh: true
+      forceRefresh: true,
+      previewOnly: true
     });
 
     return {
@@ -2980,7 +3004,7 @@ function apiBootstrap() {
         milestones: meta.milestones,
         categoryAccess: CategoryAccess.readMap(),
         initialTab,
-        isLiveSynced: true,
+        isLiveSynced: false,
         appInfo: {
           spreadsheetTitle: meta.spreadsheetTitle,
           mainSheetName: meta.mainSheetName || APP_CONFIG.MAIN_SHEET_NAME,

@@ -774,4 +774,34 @@ check('category access can make a section view only or admin only', () => {
   assert.equal(cleared.access.BUDGET, undefined);
 });
 
+check('without the Sheets service the page opens before the full read', () => {
+  const projects = [];
+  for (let i = 1; i <= 25; i++) {
+    projects.push([
+      'ES-' + String(i).padStart(4, '0'),
+      'Topic ' + i,
+      'ESA',
+      'ESA',
+      'Desc ' + i,
+      '2026-01-15',
+      false,
+      'Draft',
+      i
+    ]);
+  }
+  const deployed = loadApp(buildWorkbook({ withSystemSheets: true, projects }));
+  deployed.sandbox.Sheets = undefined;
+  const first = must(deployed.app.apiBootstrap(), 'deployment boot');
+  assert.equal(first.isLiveSynced, false);
+  assert.equal(first.initialTab.rows.length, 10);
+  assert.equal(first.initialTab.rows[0]._id, 'ES-0001');
+  const synced = must(deployed.app.apiSyncLiveState(), 'background full read');
+  assert.equal(synced.isLiveSynced, true);
+  assert.equal(synced.liveTab.rows.length, 25);
+  const again = must(deployed.app.apiBootstrap(), 'deployment cache');
+  assert.equal(again.initialTab._fromCache, true);
+  assert.equal(again.isLiveSynced, false);
+  assert.equal(again.initialTab.rows.length, 25);
+});
+
 console.log(process.exitCode ? 'Stopped on the first failed check.' : passed + ' checks passed.');
