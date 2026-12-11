@@ -777,6 +777,17 @@ check('category access can make a section view only or admin only', () => {
   assert.equal(sheetCell(master, '_SYS_CATEGORY_ACCESS', 2, 2).v, '');
 });
 
+check('opening the app creates the hidden category sheet when it is missing', () => {
+  const opened = loadApp(buildWorkbook({ withSystemSheets: true, projects: SAMPLE_PROJECTS }));
+  assert.equal(opened.master.sheets.some(item => item.name === '_SYS_CATEGORY_ACCESS'), false);
+  must(opened.app.apiBootstrap(), 'create category sheet');
+  const sheet = opened.master.sheets.find(item => item.name === '_SYS_CATEGORY_ACCESS');
+  assert.ok(sheet);
+  assert.equal(sheet.hidden, true);
+  assert.equal(sheetCell(opened.master, '_SYS_CATEGORY_ACCESS', 1, 1).v, 'Category');
+  assert.equal(sheetCell(opened.master, '_SYS_CATEGORY_ACCESS', 1, 2).v, 'Access');
+});
+
 check('category access is stored on a hidden sheet and old script properties are copied once', () => {
   const moved = loadApp(buildWorkbook({ withSystemSheets: true, projects: SAMPLE_PROJECTS }));
   moved.state.props.set('CAT_ACCESS_V1', JSON.stringify({ BUDGET: 'VIEW' }));
