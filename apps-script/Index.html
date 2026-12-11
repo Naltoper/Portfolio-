@@ -780,12 +780,13 @@
         return;
       }
 
-      const isBackToRealAdmin = (role === 'ADMIN');
       setBusy(true, 'Applying demo scope…', '');
       try {
+        // ADMIN is a demo role anyone with script access can apply. Returning
+        // to the real sheet role is the separate reset button, not this choice.
         const res = await callServer('apiSetDemoScope', {
-          active: !isBackToRealAdmin,
-          role: isBackToRealAdmin ? 'RESET' : role,
+          active: true,
+          role: role,
           allowed3Digits: scopes
         });
         applyNewAuthState(res);

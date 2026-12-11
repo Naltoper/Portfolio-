@@ -108,6 +108,11 @@ check('Index.html pulls Styles in, and both client scripts parse', () => {
   assert.match(html, /is-admin-locked/);
   assert.match(html, /Click to manage/);
   assert.match(html, /function loadRemainingRows/);
+  const applyDemo = html.match(/async function applyDemoScope\(\) \{[\s\S]*?\n    \}/);
+  assert.ok(applyDemo);
+  assert.match(applyDemo[0], /active: true/);
+  assert.match(applyDemo[0], /role: role/);
+  assert.equal(applyDemo[0].includes('RESET'), false);
   assert.match(html, /apiLoadMoreRows/);
   const refreshFn = html.match(/async function refreshCurrentTab\(\) \{[\s\S]*?\n    \}/);
   assert.ok(refreshFn);
