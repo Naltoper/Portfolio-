@@ -186,6 +186,12 @@
 
   .m-tab.is-locked { background: var(--bg-locked-tab); border-color: #DCE1E8; cursor: not-allowed; opacity: 0.72; }
   .m-tab.is-locked .m-tab-label, .m-tab.is-locked .m-tab-sub { color: var(--text-disabled); }
+  .m-tab.is-locked.is-admin-locked { cursor: pointer; opacity: 0.9; }
+  .m-tab.is-locked.is-admin-locked:hover {
+    background: var(--bg-surface); border-color: var(--brand-blue-border); opacity: 1;
+  }
+  .m-tab.is-locked.is-admin-locked:hover .m-tab-label { color: var(--brand-blue); }
+  .m-tab.is-locked.is-admin-locked:hover .m-tab-sub { color: var(--text-secondary); }
 
   .m-status-tag { font-size: 10px; font-weight: 600; padding: 1px 6px; border-radius: var(--radius-pill); text-transform: uppercase; }
   .tag-live { background: var(--brand-green-soft); color: var(--brand-green); }

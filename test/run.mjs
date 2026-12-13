@@ -104,6 +104,11 @@ check('Index.html pulls Styles in, and both client scripts parse', () => {
   assert.match(html, /schemaOptionsForRole\(payload, 'FUNDING_L1'\)/);
   assert.match(html, /schemaOptionsForRole\(STATE\.tabCache\[STATE\.activeTabId\], 'FUNDING_L2'\)/);
   assert.match(html, /yearSubcategoryLabel/);
+  assert.match(html, /is-admin-locked/);
+  assert.match(html, /Click to manage/);
+  const authStateFn = html.match(/function applyNewAuthState\(res\) \{[\s\S]*?\n    \}/);
+  assert.ok(authStateFn);
+  assert.match(authStateFn[0], /renderMilestoneTabs\(\)/);
   assert.match(html, /function loadRemainingRows/);
   assert.match(html, /apiLoadMoreRows/);
   assert.match(html, /is-year-line/);
@@ -179,6 +184,7 @@ check('Styles.html is a single stylesheet with balanced braces', () => {
   assert.match(css, /width:\s*104px/);
   assert.match(css, /width:\s*72px/);
   assert.match(css, /\.fields-grid\.is-year-line/);
+  assert.match(css, /\.m-tab\.is-locked\.is-admin-locked \{ cursor: pointer/);
   assert.match(css, /\.chip-type-ops/);
   assert.match(css, /\.f-plain \{[^}]*background:\s*transparent/);
   assert.match(css, /\.f-plain \{[^}]*border:\s*0/);
