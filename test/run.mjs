@@ -117,6 +117,22 @@ check('Index.html pulls Styles in, and both client scripts parse', () => {
   assert.equal(yearSubcategoryLabel('Forum'), '');
   assert.equal(yearSubcategoryLabel('Opex 2026'), '');
   assert.match(html, /function findNextGridTarget/);
+  const shell = html.slice(html.indexOf('function renderModalFieldShell'), html.indexOf('function populateModalFieldValues'));
+  assert.match(shell, /data-locked="1"/);
+  assert.match(shell, /class="f-plain/);
+  assert.equal(shell.includes("' disabled'"), false);
+  assert.match(shell, /fx Sheet Formula/);
+  assert.match(shell, /Key ID/);
+  const lockedDisplay = html.match(/function modalLockedDisplay\(col, val\) \{[\s\S]*?\n    \}/);
+  assert.ok(lockedDisplay);
+  const modalLockedDisplay = new Function('col', 'val', lockedDisplay[0] + '\nreturn modalLockedDisplay(col, val);');
+  assert.equal(modalLockedDisplay({ type: 'number' }, 0), '0');
+  assert.equal(modalLockedDisplay({ type: 'number' }, ''), '—');
+  assert.equal(modalLockedDisplay({ type: 'text' }, 'ES-0002'), 'ES-0002');
+  assert.equal(modalLockedDisplay({ type: 'checkbox' }, 'Yes'), 'Yes');
+  assert.equal(modalLockedDisplay({ type: 'checkbox' }, ''), 'No');
+  assert.match(html, /function modalControlWritable/);
+  assert.match(html, /getAttribute\('data-locked'\) !== '1'/);
   assert.match(html, /id="btnGridEdit"/);
   const nextGrid = html.match(/function findNextGridTarget\(cells, r, c, dRow, dCol\) \{[\s\S]*?\n    \}/);
   const yearMetric = html.match(/function yearMetricColumns\(finColsByYear, year, metricMode\) \{[\s\S]*?\n    \}/);
@@ -153,6 +169,10 @@ check('Styles.html is a single stylesheet with balanced braces', () => {
   assert.match(css, /width:\s*72px/);
   assert.match(css, /\.fields-grid\.is-year-line/);
   assert.match(css, /\.chip-type-ops/);
+  assert.match(css, /\.f-plain \{[^}]*background:\s*transparent/);
+  assert.match(css, /\.f-plain \{[^}]*border:\s*0/);
+  assert.match(css, /\.f-plain \{[^}]*color:\s*var\(--text-primary\)/);
+  assert.match(css, /\.f-plain\.is-num \{[^}]*text-align:\s*right/);
   assert.match(css, /\.chip-type-alt-4/);
 });
 
