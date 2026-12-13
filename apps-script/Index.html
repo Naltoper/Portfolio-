@@ -439,10 +439,16 @@
     });
     (function bindLiveGridEdit() {
       const body = document.getElementById('tableBody');
-      if (!body || body.dataset.gridBound) return;
-      body.dataset.gridBound = '1';
-      body.addEventListener('keydown', onTableGridKeyDown);
-      body.addEventListener('focusout', onTableGridFocusOut);
+      if (body && !body.dataset.gridBound) {
+        body.dataset.gridBound = '1';
+        body.addEventListener('keydown', onTableGridKeyDown);
+        body.addEventListener('focusout', onTableGridFocusOut);
+      }
+      const scroller = document.querySelector('.table-scroll');
+      if (scroller && !scroller.dataset.gridWindow) {
+        scroller.dataset.gridWindow = '1';
+        scroller.addEventListener('scroll', onGridEditWindowScroll, { passive: true });
+      }
     })();
 
     function callServer(fnName, payload) {
@@ -514,9 +520,12 @@
       renderTableHeader();
       applyFiltersAndRender();
       if (scroller) {
-        scroller.scrollTop = top;
-        scroller.scrollLeft = left;
+        withGridScrollHold(function () {
+          scroller.scrollTop = top;
+          scroller.scrollLeft = left;
+        });
       }
+      if (STATE.gridEdit) syncGridEditWindow();
     }
 
     async function loadRemainingRows() {
@@ -1457,14 +1466,51 @@
         '</tr>';
     }
 
+    function sortFilteredItems(enriched) {
+      const dirMul = STATE.sort.dir === 'asc' ? 1 : -1;
+      const sk = STATE.sort.key;
+      const cm = STATE.colMap;
+      enriched.sort((a, b) => {
+        if (sk === 'ID') return a.row._id.localeCompare(b.row._id, undefined, { numeric: true }) * dirMul;
+        if (sk === 'TYPE') return String(cm.type >= 0 ? a.row.v[cm.type] || '' : '').localeCompare(String(cm.type >= 0 ? b.row.v[cm.type] || '' : '')) * dirMul;
+        if (sk === 'NAME') return String(cm.name >= 0 ? a.row.v[cm.name] || '' : '').localeCompare(String(cm.name >= 0 ? b.row.v[cm.name] || '' : '')) * dirMul;
+        if (sk === '3D') return (a.row._3d || '').localeCompare(b.row._3d || '') * dirMul;
+        if (sk === 'FORUM') return String(a.row.v[cm.forum] || '').localeCompare(String(b.row.v[cm.forum] || '')) * dirMul;
+        if (sk === 'STATUS') return String(a.row.v[cm.status] || '').localeCompare(String(b.row.v[cm.status] || '')) * dirMul;
+        if (sk === 'SCORE') return ((cm.scoreVal >= 0 ? (Number(a.row.v[cm.scoreVal]) || -1) : -1) - (cm.scoreVal >= 0 ? (Number(b.row.v[cm.scoreVal]) || -1) : -1)) * dirMul;
+        if (sk === 'ACTUALS') return ((a.currentActuals.val || 0) - (b.currentActuals.val || 0)) * dirMul;
+        if (sk === 'COMMITMENTS') return ((a.currentCommitments.val || 0) - (b.currentCommitments.val || 0)) * dirMul;
+        if (sk === 'TOTAL') return (a.rowTotal - b.rowTotal) * dirMul;
+        if (sk.startsWith('Y_')) { const yr = parseInt(sk.slice(2), 10); return ((a.yearAmounts[yr]?.val || 0) - (b.yearAmounts[yr]?.val || 0)) * dirMul; }
+        return 0;
+      });
+    }
+
     function toggleSort(sortKey) {
       if (STATE.sort.key === sortKey) STATE.sort.dir = STATE.sort.dir === 'asc' ? 'desc' : 'asc';
       else {
         STATE.sort.key = sortKey;
         STATE.sort.dir = (sortKey.startsWith('Y_') || sortKey === 'TOTAL' || sortKey === 'SCORE' || sortKey === 'ACTUALS' || sortKey === 'COMMITMENTS') ? 'desc' : 'asc';
       }
+      commitActiveGridInput(true);
+      const scroller = document.querySelector('.table-scroll');
+      const top = scroller ? scroller.scrollTop : 0;
+      const left = scroller ? scroller.scrollLeft : 0;
+      sortFilteredItems(STATE.filteredRows || []);
+      const tbody = document.getElementById('tableBody');
+      const items = STATE.filteredRows || [];
+      for (let i = 0; i < items.length; i++) {
+        if (tbody && items[i]._tr) tbody.appendChild(items[i]._tr);
+      }
+      if (scroller) {
+        withGridScrollHold(function () {
+          scroller.scrollTop = top;
+          scroller.scrollLeft = left;
+        });
+      }
       renderTableHeader();
-      applyFiltersAndRender();
+      refreshGridRowDomIndexes();
+      syncGridEditWindow();
     }
 
     function readTableFilters() {
@@ -1543,22 +1589,7 @@
         enriched.push(item);
       }
 
-      const dirMul = STATE.sort.dir === 'asc' ? 1 : -1;
-      const sk = STATE.sort.key;
-      enriched.sort((a, b) => {
-        if (sk === 'ID') return a.row._id.localeCompare(b.row._id, undefined, { numeric: true }) * dirMul;
-        if (sk === 'TYPE') return String(cm.type >= 0 ? a.row.v[cm.type] || '' : '').localeCompare(String(cm.type >= 0 ? b.row.v[cm.type] || '' : '')) * dirMul;
-        if (sk === 'NAME') return String(cm.name >= 0 ? a.row.v[cm.name] || '' : '').localeCompare(String(cm.name >= 0 ? b.row.v[cm.name] || '' : '')) * dirMul;
-        if (sk === '3D') return (a.row._3d || '').localeCompare(b.row._3d || '') * dirMul;
-        if (sk === 'FORUM') return String(a.row.v[cm.forum] || '').localeCompare(String(b.row.v[cm.forum] || '')) * dirMul;
-        if (sk === 'STATUS') return String(a.row.v[cm.status] || '').localeCompare(String(b.row.v[cm.status] || '')) * dirMul;
-        if (sk === 'SCORE') return ((cm.scoreVal >= 0 ? (Number(a.row.v[cm.scoreVal]) || -1) : -1) - (cm.scoreVal >= 0 ? (Number(b.row.v[cm.scoreVal]) || -1) : -1)) * dirMul;
-        if (sk === 'ACTUALS') return ((a.currentActuals.val || 0) - (b.currentActuals.val || 0)) * dirMul;
-        if (sk === 'COMMITMENTS') return ((a.currentCommitments.val || 0) - (b.currentCommitments.val || 0)) * dirMul;
-        if (sk === 'TOTAL') return (a.rowTotal - b.rowTotal) * dirMul;
-        if (sk.startsWith('Y_')) { const yr = parseInt(sk.slice(2), 10); return ((a.yearAmounts[yr]?.val || 0) - (b.yearAmounts[yr]?.val || 0)) * dirMul; }
-        return 0;
-      });
+      sortFilteredItems(enriched);
 
       STATE.filteredRows = enriched;
       const tbody = document.getElementById('tableBody');
@@ -1567,6 +1598,12 @@
 
       if (!enriched.length) {
         tbody.innerHTML = ''; tfoot.innerHTML = ''; emptyEl.style.display = 'block';
+        STATE.gridLiveItems = [];
+        STATE.gridRenderCtx = null;
+        stopGridEditWindow();
+        const table = document.getElementById('projectsTable');
+        if (table) table.style.removeProperty('--grid-edit-row-min');
+        indexGridCells();
         updateKpiCards(enriched, allRows.length, {});
         return;
       }
@@ -1582,59 +1619,368 @@
       const showDupBtn = !payload.isReadOnlyTab && canUserHaveCreatePerm();
 
       const rowsHtml = new Array(enriched.length);
+      const gridCtx = {
+        payload: payload,
+        allRows: allRows,
+        schema: schema,
+        writeUnlocked: writeUnlocked,
+        showDupBtn: showDupBtn,
+        metricMode: metricMode
+      };
+      STATE.gridRenderCtx = gridCtx;
+      STATE.gridLiveItems = [];
+      const scroller = document.querySelector('.table-scroll');
+      const keptTop = scroller ? scroller.scrollTop : 0;
+      const keptLeft = scroller ? scroller.scrollLeft : 0;
       for (let i = 0; i < enriched.length; i++) {
-        const item = enriched[i], r = item.row, v = r.v;
-        const isEditable = !payload.isReadOnlyTab && writeUnlocked && canUserEdit3d(r._3d);
-        const nameStr = String((cm.name >= 0 ? v[cm.name] : '') || '(Untitled)');
-        const subParts = [];
-        if (cm.dptOwner >= 0 && v[cm.dptOwner]) subParts.push(v[cm.dptOwner]);
-        if (cm.pm >= 0 && v[cm.pm]) subParts.push(v[cm.pm]);
-        else if (cm.group >= 0 && v[cm.group]) subParts.push(v[cm.group]);
-
+        const item = enriched[i];
         actualsTotal += item.currentActuals.val;
         commitmentsTotal += item.currentCommitments.val;
-        const rowEditable = Boolean(STATE.gridEdit && isEditable && String(r._id || '').trim());
-        const flowCells = renderFlowCell(schema, r, item.currentActuals, 'ACTUALS', rowEditable, payload, allRows, i, 7) +
-          renderFlowCell(schema, r, item.currentCommitments, 'COMMITMENTS', rowEditable, payload, allRows, i, 8);
-
-        let yearCells = '';
         for (let yIdx = 0; yIdx < STATE.years.length; yIdx++) {
           const yr = STATE.years[yIdx];
-          const cellObj = item.yearAmounts[yr];
-          colTotals[yr] += cellObj.val;
-          yearCells += renderYearEditCell(schema, r, yr, cellObj, metricMode, rowEditable, payload, allRows, i, 9 + yIdx);
+          colTotals[yr] += item.yearAmounts[yr].val;
         }
-
         grandTotal += item.rowTotal;
-        const totalCell = totalCellHtml(item);
-
-        const dupBtnHtml = showDupBtn
-          ? '<button type="button" class="btn btn-tonal btn-sm" style="height:26px; padding:0 9px; font-size:11.5px; flex-shrink:0;" ' +
-              (writeUnlocked ? 'title="Duplicate this topic" ' : 'disabled title="Locked until Master Sheet synchronization completes" ') +
-              'onclick="event.stopPropagation(); duplicateProjectFromRow(' + i + ')">⧉ Duplicate</button>'
-          : '';
-
-        const rowCls = (isEditable ? 'is-editable-row' : '') + (rowEditable ? ' is-grid-row' : '');
-        const rowClick = rowEditable ? '' : ' onclick="openProjectRowModal(' + i + ')"';
-        rowsHtml[i] =
-          '<tr data-row-id="' + escAttr(gridRowDomId(r)) + '" class="' + rowCls + '"' + rowClick + '>' +
-            '<td class="sticky-col-1">' + renderGridIdCell(r, i, rowEditable) + '</td>' +
-            '<td class="sticky-col-2">' + renderGridOrStatic(schema[cm.type], r, v[cm.type], rowEditable, payload, allRows, i, 0, renderTopicTypeBadge(cm.type >= 0 ? v[cm.type] : '')) + '</td>' +
-            '<td class="sticky-col-3">' + renderGridNameCell(schema, cm, r, v, nameStr, subParts, dupBtnHtml, rowEditable, payload, allRows, i) + '</td>' +
-            '<td>' + renderGridOrStatic(schema[cm.owner3d], r, v[cm.owner3d], rowEditable, payload, allRows, i, 2, (r._3d ? '<span class="chip chip-3d">' + escHtml(r._3d) + '</span>' : '<span class="num-zero">—</span>')) + '</td>' +
-            '<td>' + renderGridOrStatic(schema[cm.forum], r, cm.forum >= 0 ? v[cm.forum] : '', rowEditable, payload, allRows, i, 3, (cm.forum >= 0 && v[cm.forum] ? '<span class="chip chip-neutral">' + escHtml(v[cm.forum]) + '</span>' : '<span class="num-zero">—</span>')) + '</td>' +
-            '<td>' + renderGridOrStatic(schema[cm.status], r, cm.status >= 0 ? v[cm.status] : '', rowEditable, payload, allRows, i, 4, renderStatusChip(cm.status >= 0 ? String(v[cm.status] || '') : '')) + '</td>' +
-            '<td class="score-col">' + renderGridScoreCell(schema, cm, r, v, rowEditable, payload, allRows, i) + '</td>' +
-            flowCells +
-            yearCells +
-            '<td class="num-col num-total-col" data-total-cell>' + totalCell + '</td>' +
-          '</tr>';
+        item._gridLive = false;
+        item._gridIndex = i;
+        rowsHtml[i] = projectRowMarkup(item, i, false, gridCtx).html;
       }
 
       tbody.innerHTML = rowsHtml.join('');
       tfoot.innerHTML = footerRowHtml(enriched.length, colTotals, actualsTotal, commitmentsTotal, grandTotal);
+      const trs = tbody.children;
+      for (let i = 0; i < enriched.length; i++) {
+        enriched[i]._tr = trs[i] || null;
+        enriched[i]._gridLive = false;
+        enriched[i]._gridIndex = i;
+      }
+      if (scroller) {
+        withGridScrollHold(function () {
+          scroller.scrollTop = keptTop;
+          scroller.scrollLeft = keptLeft;
+        });
+      }
+      if (STATE.gridEdit) syncGridEditWindow();
+      else {
+        stopGridEditWindow();
+        const table = document.getElementById('projectsTable');
+        if (table) table.style.removeProperty('--grid-edit-row-min');
+        indexGridCells();
+      }
 
       updateKpiCards(enriched, allRows.length, colTotals);
+    }
+
+    const GRID_EDIT_BUFFER_PX = 400;
+    const GRID_EDIT_BUFFER_ROWS = 8;
+    const GRID_EDIT_HYSTERESIS_PX = 80;
+
+    function withGridScrollHold(fn) {
+      STATE.gridWindowHold = true;
+      try { fn(); }
+      finally { STATE.gridWindowHold = false; }
+    }
+
+    function itemCanGridEdit(item, ctx) {
+      if (!STATE.gridEdit || !item || !ctx) return false;
+      const row = item.row;
+      const payload = ctx.payload;
+      return Boolean(row && payload && !payload.isReadOnlyTab && ctx.writeUnlocked && canUserEdit3d(row._3d) && String(row._id || '').trim());
+    }
+
+    function projectRowMarkup(item, index, mountEditors, ctx) {
+      const r = item.row;
+      const v = r.v;
+      const cm = STATE.colMap;
+      const schema = ctx.schema;
+      const payload = ctx.payload;
+      const allRows = ctx.allRows;
+      const metricMode = ctx.metricMode;
+      const isEditable = !payload.isReadOnlyTab && ctx.writeUnlocked && canUserEdit3d(r._3d);
+      const gridRow = itemCanGridEdit(item, ctx);
+      const rowEditable = Boolean(gridRow && mountEditors);
+      const nameStr = String((cm.name >= 0 ? v[cm.name] : '') || '(Untitled)');
+      const subParts = [];
+      if (cm.dptOwner >= 0 && v[cm.dptOwner]) subParts.push(v[cm.dptOwner]);
+      if (cm.pm >= 0 && v[cm.pm]) subParts.push(v[cm.pm]);
+      else if (cm.group >= 0 && v[cm.group]) subParts.push(v[cm.group]);
+      const flowCells = renderFlowCell(schema, r, item.currentActuals, 'ACTUALS', rowEditable, payload, allRows, index, 7) +
+        renderFlowCell(schema, r, item.currentCommitments, 'COMMITMENTS', rowEditable, payload, allRows, index, 8);
+      let yearCells = '';
+      for (let yIdx = 0; yIdx < STATE.years.length; yIdx++) {
+        const yr = STATE.years[yIdx];
+        yearCells += renderYearEditCell(schema, r, yr, item.yearAmounts[yr], metricMode, rowEditable, payload, allRows, index, 9 + yIdx);
+      }
+      const dupBtnHtml = ctx.showDupBtn
+        ? '<button type="button" class="btn btn-tonal btn-sm" style="height:26px; padding:0 9px; font-size:11.5px; flex-shrink:0;" ' +
+            (ctx.writeUnlocked ? 'title="Duplicate this topic" ' : 'disabled title="Locked until Master Sheet synchronization completes" ') +
+            'onclick="event.stopPropagation(); duplicateProjectFromRow(' + index + ')">⧉ Duplicate</button>'
+        : '';
+      const className = ((isEditable ? 'is-editable-row' : '') + (gridRow ? ' is-grid-row' : '') + (gridRow && !rowEditable ? ' is-grid-idle' : '')).trim();
+      const rowClick = gridRow ? '' : ' onclick="openProjectRowModal(' + index + ')"';
+      const inner =
+        '<td class="sticky-col-1">' + renderGridIdCell(r, index, gridRow) + '</td>' +
+        '<td class="sticky-col-2">' + renderGridOrStatic(schema[cm.type], r, v[cm.type], rowEditable, payload, allRows, index, 0, renderTopicTypeBadge(cm.type >= 0 ? v[cm.type] : '')) + '</td>' +
+        '<td class="sticky-col-3">' + renderGridNameCell(schema, cm, r, v, nameStr, subParts, dupBtnHtml, rowEditable, payload, allRows, index) + '</td>' +
+        '<td>' + renderGridOrStatic(schema[cm.owner3d], r, v[cm.owner3d], rowEditable, payload, allRows, index, 2, (r._3d ? '<span class="chip chip-3d">' + escHtml(r._3d) + '</span>' : '<span class="num-zero">—</span>')) + '</td>' +
+        '<td>' + renderGridOrStatic(schema[cm.forum], r, cm.forum >= 0 ? v[cm.forum] : '', rowEditable, payload, allRows, index, 3, (cm.forum >= 0 && v[cm.forum] ? '<span class="chip chip-neutral">' + escHtml(v[cm.forum]) + '</span>' : '<span class="num-zero">—</span>')) + '</td>' +
+        '<td>' + renderGridOrStatic(schema[cm.status], r, cm.status >= 0 ? v[cm.status] : '', rowEditable, payload, allRows, index, 4, renderStatusChip(cm.status >= 0 ? String(v[cm.status] || '') : '')) + '</td>' +
+        '<td class="score-col">' + renderGridScoreCell(schema, cm, r, v, rowEditable, payload, allRows, index) + '</td>' +
+        flowCells +
+        yearCells +
+        '<td class="num-col num-total-col" data-total-cell>' + totalCellHtml(item) + '</td>';
+      return {
+        className: className,
+        inner: inner,
+        html: '<tr data-row-id="' + escAttr(gridRowDomId(r)) + '" class="' + className + '"' + rowClick + '>' + inner + '</tr>'
+      };
+    }
+
+    function rememberGridLive(item, live) {
+      if (!STATE.gridLiveItems) STATE.gridLiveItems = [];
+      const at = STATE.gridLiveItems.indexOf(item);
+      if (live && at < 0) STATE.gridLiveItems.push(item);
+      if (!live && at >= 0) STATE.gridLiveItems.splice(at, 1);
+    }
+
+    function setProjectRowEditors(item, index, mountEditors) {
+      const tr = item && item._tr;
+      const ctx = STATE.gridRenderCtx;
+      if (!tr || !ctx || index < 0) return;
+      if (mountEditors && !itemCanGridEdit(item, ctx)) return;
+      if (Boolean(item._gridLive) === Boolean(mountEditors)) return;
+      STATE.gridWindowPainting = true;
+      try {
+        if (!mountEditors) {
+          const active = document.activeElement;
+          if (active && active.classList && active.classList.contains('grid-input') && tr.contains(active)) {
+            const colIdx = Number(active.getAttribute('data-col-idx'));
+            const before = item.row.v[colIdx] == null ? '' : String(item.row.v[colIdx]);
+            const shown = active.value == null ? '' : String(active.value);
+            commitGridInput(active, false);
+            if (shown !== before) {
+              const metric = document.getElementById('metricSelect');
+              if (metric) recomputeItemAmounts(item, ctx.schema || [], metric.value);
+              refreshGridSummary();
+              hideRowIfFilteredOut(item.row);
+              if (!tr.isConnected) return;
+            }
+          }
+        }
+        const parts = projectRowMarkup(item, index, mountEditors, ctx);
+        tr.className = parts.className;
+        if (itemCanGridEdit(item, ctx)) tr.removeAttribute('onclick');
+        else tr.setAttribute('onclick', 'openProjectRowModal(' + index + ')');
+        tr.innerHTML = parts.inner;
+        item._gridLive = Boolean(mountEditors);
+        item._gridIndex = index;
+        rememberGridLive(item, item._gridLive);
+      } finally {
+        STATE.gridWindowPainting = false;
+      }
+    }
+
+    function refreshGridRowDomIndexes() {
+      const items = STATE.filteredRows || [];
+      for (let i = 0; i < items.length; i++) {
+        const item = items[i];
+        item._gridIndex = i;
+        const tr = item._tr;
+        if (!tr) continue;
+        const rowClick = tr.getAttribute('onclick');
+        if (rowClick && rowClick.indexOf('openProjectRowModal(') !== -1) {
+          tr.setAttribute('onclick', 'openProjectRowModal(' + i + ')');
+        }
+        const buttons = tr.querySelectorAll('button[onclick]');
+        for (let b = 0; b < buttons.length; b++) {
+          const oc = buttons[b].getAttribute('onclick') || '';
+          if (oc.indexOf('duplicateProjectFromRow(') !== -1) {
+            buttons[b].setAttribute('onclick', 'event.stopPropagation(); duplicateProjectFromRow(' + i + ')');
+          } else if (oc.indexOf('openProjectRowModal(') !== -1) {
+            buttons[b].setAttribute('onclick', 'event.stopPropagation(); openProjectRowModal(' + i + ')');
+          }
+        }
+        const inputs = tr.querySelectorAll('.grid-input');
+        for (let n = 0; n < inputs.length; n++) inputs[n].setAttribute('data-grid-r', String(i));
+      }
+    }
+
+    function gridRowScrollTop(tr, scroller) {
+      const sr = scroller.getBoundingClientRect();
+      const rr = tr.getBoundingClientRect();
+      return rr.top - sr.top + scroller.scrollTop;
+    }
+
+    function firstGridRowReaching(rows, scroller, contentY) {
+      let lo = 0;
+      let hi = rows.length - 1;
+      let ans = rows.length;
+      while (lo <= hi) {
+        const mid = (lo + hi) >> 1;
+        const tr = rows[mid] && rows[mid]._tr;
+        if (!tr) { lo = mid + 1; continue; }
+        const top = gridRowScrollTop(tr, scroller);
+        const bottom = top + tr.getBoundingClientRect().height;
+        if (bottom >= contentY) { ans = mid; hi = mid - 1; }
+        else lo = mid + 1;
+      }
+      return ans;
+    }
+
+    function lastGridRowStartingBefore(rows, scroller, contentY) {
+      let lo = 0;
+      let hi = rows.length - 1;
+      let ans = -1;
+      while (lo <= hi) {
+        const mid = (lo + hi) >> 1;
+        const tr = rows[mid] && rows[mid]._tr;
+        if (!tr) { hi = mid - 1; continue; }
+        const top = gridRowScrollTop(tr, scroller);
+        if (top <= contentY) { ans = mid; lo = mid + 1; }
+        else hi = mid - 1;
+      }
+      return ans;
+    }
+
+    function mountGridEditWindowPass() {
+      const rows = STATE.filteredRows || [];
+      const scroller = document.querySelector('.table-scroll');
+      const ctx = STATE.gridRenderCtx;
+      if (!scroller || !ctx || !rows.length) return 'empty';
+      const probe = rows[0]._tr;
+      const probeH = probe ? probe.getBoundingClientRect().height : 0;
+      if (!(probeH > 1)) {
+        const end = Math.min(rows.length - 1, GRID_EDIT_BUFFER_ROWS * 2 + 16);
+        for (let i = 0; i <= end; i++) setProjectRowEditors(rows[i], i, true);
+        return 'flat:' + end;
+      }
+      const buffer = Math.max(GRID_EDIT_BUFFER_PX, GRID_EDIT_BUFFER_ROWS * probeH);
+      const slack = Math.max(GRID_EDIT_HYSTERESIS_PX, probeH);
+      const viewTop = scroller.scrollTop;
+      const viewBottom = viewTop + scroller.clientHeight;
+      const mountStart = firstGridRowReaching(rows, scroller, viewTop - buffer);
+      const mountEnd = lastGridRowStartingBefore(rows, scroller, viewBottom + buffer);
+      const keepStart = firstGridRowReaching(rows, scroller, viewTop - buffer - slack);
+      const keepEnd = lastGridRowStartingBefore(rows, scroller, viewBottom + buffer + slack);
+      for (let i = mountStart; i <= mountEnd && i < rows.length; i++) {
+        const item = rows[i];
+        if (!item || item._gridLive) continue;
+        setProjectRowEditors(item, i, true);
+      }
+      const live = STATE.gridLiveItems ? STATE.gridLiveItems.slice() : [];
+      for (let n = 0; n < live.length; n++) {
+        const item = live[n];
+        const i = item._gridIndex;
+        if (i >= keepStart && i <= keepEnd) continue;
+        setProjectRowEditors(item, i, false);
+      }
+      return mountStart + ':' + mountEnd + ':' + keepStart + ':' + keepEnd + ':' + (STATE.gridLiveItems ? STATE.gridLiveItems.length : 0);
+    }
+
+    function applyGridEditRowMinHeight() {
+      const table = document.getElementById('projectsTable');
+      const scroller = document.querySelector('.table-scroll');
+      const live = STATE.gridLiveItems || [];
+      if (!table || !scroller || !live.length || !live[0]._tr) return;
+      const anchor = live[0]._tr;
+      const prev = parseFloat(table.style.getPropertyValue('--grid-edit-row-min')) || 0;
+      let seen = 0;
+      for (let i = 0; i < live.length; i++) {
+        const tr = live[i]._tr;
+        if (!tr) continue;
+        const h = tr.getBoundingClientRect().height;
+        if (h > seen) seen = h;
+      }
+      if (prev > 0 && seen <= prev + 1) return;
+      const before = anchor.getBoundingClientRect().top;
+      table.style.setProperty('--grid-edit-row-min', '0px');
+      let maxH = 0;
+      for (let i = 0; i < live.length; i++) {
+        const tr = live[i]._tr;
+        if (!tr) continue;
+        const h = tr.getBoundingClientRect().height;
+        if (h > maxH) maxH = h;
+      }
+      const applied = Math.max(Math.ceil(maxH), prev);
+      if (applied > 1) table.style.setProperty('--grid-edit-row-min', applied + 'px');
+      else table.style.removeProperty('--grid-edit-row-min');
+      const after = anchor.getBoundingClientRect().top;
+      if (after !== before) {
+        withGridScrollHold(function () { scroller.scrollTop += after - before; });
+      }
+    }
+
+    function syncGridEditWindow() {
+      if (!STATE.gridEdit) {
+        const scroller = document.querySelector('.table-scroll');
+        if (scroller) STATE.gridWindowTop = scroller.scrollTop;
+        indexGridCells();
+        return;
+      }
+      if (STATE.gridWindowSyncing) return;
+      STATE.gridWindowSyncing = true;
+      try {
+        let guard = 0;
+        let prevSig = '';
+        while (guard < 3) {
+          guard += 1;
+          const sig = mountGridEditWindowPass();
+          applyGridEditRowMinHeight();
+          if (sig === prevSig) break;
+          prevSig = sig;
+        }
+        const scroller = document.querySelector('.table-scroll');
+        if (scroller) STATE.gridWindowTop = scroller.scrollTop;
+        indexGridCells();
+      } finally {
+        STATE.gridWindowSyncing = false;
+      }
+    }
+
+    function onGridEditWindowScroll() {
+      if (STATE.gridWindowHold || !STATE.gridEdit) return;
+      const scroller = document.querySelector('.table-scroll');
+      if (!scroller || scroller.scrollTop === STATE.gridWindowTop) return;
+      if (STATE.gridWindowFrame) return;
+      STATE.gridWindowFrame = requestAnimationFrame(flushGridEditWindowScroll);
+    }
+
+    function flushGridEditWindowScroll() {
+      STATE.gridWindowFrame = 0;
+      if (!STATE.gridEdit) return;
+      syncGridEditWindow();
+    }
+
+    function stopGridEditWindow() {
+      if (STATE.gridWindowFrame) cancelAnimationFrame(STATE.gridWindowFrame);
+      STATE.gridWindowFrame = 0;
+    }
+
+    function indexGridCells() {
+      const inputs = document.querySelectorAll('#tableBody .grid-input');
+      const cells = new Array(inputs.length);
+      const at = new Map();
+      let minR = 0;
+      let maxR = 0;
+      for (let i = 0; i < inputs.length; i++) {
+        const input = inputs[i];
+        const r = Number(input.getAttribute('data-grid-r'));
+        const c = Number(input.getAttribute('data-grid-c'));
+        const cell = { r: r, c: c, el: input };
+        cells[i] = cell;
+        at.set(r + ':' + c, cell);
+        if (i === 0 || r < minR) minR = r;
+        if (r > maxR) maxR = r;
+      }
+      STATE.gridCells = cells;
+      STATE.gridAt = at;
+      STATE.gridMinR = minR;
+      STATE.gridMaxR = maxR;
+    }
+
+    function gridCellAt(r, c) {
+      if (!STATE.gridAt) return null;
+      return STATE.gridAt.get(r + ':' + c) || null;
     }
 
     function recomputeItemAmounts(item, schema, metricMode) {
@@ -1708,10 +2054,11 @@
       return mergeChoiceLabels(col.options || [], cur ? [cur] : []);
     }
 
-    function renderGridControl(col, rawValue, payload, rows, gridR, gridC) {
+    function renderGridControl(col, rawValue, payload, rows, gridR, gridC, row) {
       const value = rawValue == null ? '' : String(rawValue);
       const kind = gridControlKind(col);
-      const attrs = ' class="grid-input' + (kind === 'number' ? ' is-num' : '') + '"' +
+      const dirty = (row && STATE.gridPending[gridPendingKey(row._id, col.idx)]) ? ' is-dirty' : '';
+      const attrs = ' class="grid-input' + (kind === 'number' ? ' is-num' : '') + dirty + '"' +
         ' data-grid-r="' + gridR + '" data-grid-c="' + gridC + '" data-col-idx="' + col.idx + '"' +
         ' autocomplete="off" spellcheck="false"';
       if (kind === 'select') {
@@ -1729,7 +2076,7 @@
 
     function renderGridOrStatic(col, row, raw, rowEditable, payload, rows, gridR, slot, fallback) {
       if (!rowEditable || !col || col.isPrimaryKey || col.isSnapshotReadOnly || rowHasFormula(row, col)) return fallback;
-      return renderGridControl(col, raw, payload, rows, gridR, slot);
+      return renderGridControl(col, raw, payload, rows, gridR, slot, row);
     }
 
     function renderGridIdCell(row, index, rowEditable) {
@@ -1754,10 +2101,10 @@
       if (!rowEditable) return badge;
       const parts = [];
       if (prioCol && !prioCol.isSnapshotReadOnly && !rowHasFormula(row, prioCol)) {
-        parts.push(renderGridControl(prioCol, values[cm.scorePrio], payload, rows, gridR, 5));
+        parts.push(renderGridControl(prioCol, values[cm.scorePrio], payload, rows, gridR, 5, row));
       }
       if (scoreCol && !scoreCol.isPrimaryKey && !scoreCol.isSnapshotReadOnly && !rowHasFormula(row, scoreCol)) {
-        parts.push(renderGridControl(scoreCol, values[cm.scoreVal], payload, rows, gridR, 6));
+        parts.push(renderGridControl(scoreCol, values[cm.scoreVal], payload, rows, gridR, 6, row));
       }
       if (!parts.length) return badge;
       return '<div class="grid-pair">' + parts.join('') + '</div>';
@@ -1768,7 +2115,7 @@
       const title = (severalColumns && rowEditable && !editable) ? ' title="This amount adds several columns. Switch the k€ view to a single metric to type it."' : '';
       const marker = flowKey ? ' data-flow="' + flowKey + '"' : (year ? ' data-year="' + year + '"' : '');
       const inner = editable
-        ? renderGridControl(col, row.v[col.idx], payload, rows, gridR, slot)
+        ? renderGridControl(col, row.v[col.idx], payload, rows, gridR, slot, row)
         : amountInner(cellObj);
       return '<td class="num-col"' + marker + title + '>' + inner + '</td>';
     }
@@ -1817,29 +2164,100 @@
       applyFiltersAndRender();
     }
 
+    function gridMoveKey(ev) {
+      const el = ev.target;
+      const key = ev.key;
+      if (key === 'Enter') return { dRow: ev.shiftKey ? -1 : 1, dCol: 0 };
+      if (key === 'Tab') return { dRow: 0, dCol: ev.shiftKey ? -1 : 1 };
+      if (el && el.tagName === 'SELECT' && (ev.altKey || ev.ctrlKey || ev.metaKey)) return null;
+      if (key === 'ArrowDown') return { dRow: 1, dCol: 0 };
+      if (key === 'ArrowUp') return { dRow: -1, dCol: 0 };
+      if (key !== 'ArrowLeft' && key !== 'ArrowRight') return null;
+      if (el && el.tagName === 'INPUT' && !el.classList.contains('is-num')) {
+        const start = el.selectionStart;
+        const end = el.selectionEnd;
+        if (start == null || end == null || start !== end) return null;
+        if (key === 'ArrowLeft' && start !== 0) return null;
+        if (key === 'ArrowRight' && end !== String(el.value || '').length) return null;
+      }
+      return { dRow: 0, dCol: key === 'ArrowRight' ? 1 : -1 };
+    }
+
+    function focusGridCell(el) {
+      if (!el) return;
+      if (el.focus) el.focus({ preventScroll: true });
+      if (el.tagName === 'INPUT') {
+        try { el.setSelectionRange(0, String(el.value || '').length); } catch (_) {}
+      }
+      revealGridCell(el);
+    }
+
+    function revealGridCell(el) {
+      const scroller = document.querySelector('.table-scroll');
+      if (!scroller) return;
+      const sr = scroller.getBoundingClientRect();
+      const er = el.getBoundingClientRect();
+      const head = scroller.querySelector('thead');
+      const foot = scroller.querySelector('tfoot');
+      const headH = head ? head.getBoundingClientRect().height : 0;
+      const footH = foot ? foot.getBoundingClientRect().height : 0;
+      if (er.top < sr.top + headH + 4) scroller.scrollTop -= sr.top + headH + 4 - er.top;
+      else if (er.bottom > sr.bottom - footH - 4) scroller.scrollTop += er.bottom - (sr.bottom - footH - 4);
+      if (er.left < sr.left + 8) scroller.scrollLeft -= sr.left + 8 - er.left;
+      else if (er.right > sr.right - 8) scroller.scrollLeft += er.right - (sr.right - 8);
+    }
+
+    function gridCellByWalkingRows(r, c, step, sameColumn) {
+      const rows = STATE.filteredRows || [];
+      const ctx = STATE.gridRenderCtx;
+      for (let rr = r + step; rr >= 0 && rr < rows.length; rr += step) {
+        const item = rows[rr];
+        if (!itemCanGridEdit(item, ctx)) continue;
+        if (!item._gridLive) {
+          setProjectRowEditors(item, rr, true);
+          indexGridCells();
+        }
+        if (sameColumn) {
+          const hit = gridCellAt(rr, c);
+          if (hit) return hit;
+          continue;
+        }
+        const all = STATE.gridCells || [];
+        let best = null;
+        for (let i = 0; i < all.length; i++) {
+          const cell = all[i];
+          if (cell.r !== rr) continue;
+          if (!best || (step > 0 ? cell.c < best.c : cell.c > best.c)) best = cell;
+        }
+        if (best) return best;
+      }
+      return null;
+    }
+
+    function nextGridCell(el, move) {
+      if (!STATE.gridCells) indexGridCells();
+      const r = Number(el.getAttribute('data-grid-r'));
+      const c = Number(el.getAttribute('data-grid-c'));
+      if (move.dRow !== 0 && move.dCol === 0) return gridCellByWalkingRows(r, c, move.dRow > 0 ? 1 : -1, true);
+      const within = findNextGridTarget(STATE.gridCells || [], r, c, 0, move.dCol);
+      if (within && within.r === r) return within;
+      if (!move.dCol) return within;
+      return gridCellByWalkingRows(r, c, move.dCol > 0 ? 1 : -1, false);
+    }
+
     function onTableGridKeyDown(ev) {
       const el = ev.target;
       if (!el || !el.classList || !el.classList.contains('grid-input')) return;
-      if (ev.key !== 'Enter' && ev.key !== 'Tab') return;
+      const move = gridMoveKey(ev);
+      if (!move) return;
       ev.preventDefault();
-      const inputs = Array.from(document.querySelectorAll('#tableBody .grid-input'));
-      const cells = inputs.map(input => ({
-        r: Number(input.getAttribute('data-grid-r')),
-        c: Number(input.getAttribute('data-grid-c')),
-        el: input
-      }));
-      const dRow = ev.key === 'Enter' ? (ev.shiftKey ? -1 : 1) : 0;
-      const dCol = ev.key === 'Tab' ? (ev.shiftKey ? -1 : 1) : 0;
-      const target = findNextGridTarget(cells, Number(el.getAttribute('data-grid-r')), Number(el.getAttribute('data-grid-c')), dRow, dCol);
-      if (target && target.el && target.el !== el) {
-        target.el.focus();
-        if (target.el.tagName === 'INPUT' && target.el.select) target.el.select();
-      } else {
-        commitGridInput(el, true);
-      }
+      const target = nextGridCell(el, move);
+      if (target && target.el && target.el !== el) focusGridCell(target.el);
+      else commitGridInput(el, true);
     }
 
     function onTableGridFocusOut(ev) {
+      if (STATE.gridWindowPainting) return;
       const el = ev.target;
       if (!el || !el.classList || !el.classList.contains('grid-input')) return;
       commitGridInput(el, true);
@@ -1884,6 +2302,7 @@
       STATE.gridPending[gridPendingKey(row._id, col.idx)] = { seq: seq, value: next, base: previous };
       row.v[colIdx] = next;
       if (col.is3DigitKey) row._3d = next;
+      el.classList.add('is-dirty');
       const cell = el.closest('td');
       if (cell) cell.classList.add('is-saving');
       enqueueGridSave(row._id, function () {
@@ -1899,8 +2318,21 @@
       if (rowPassesFilters(row, readTableFilters(), STATE.colMap)) return;
       const tr = document.querySelector('#tableBody tr[data-row-id="' + cssEscape(gridRowDomId(row)) + '"]');
       if (tr && document.activeElement && tr.contains(document.activeElement)) return;
-      STATE.filteredRows = (STATE.filteredRows || []).filter(item => item.row !== row);
+      const items = STATE.filteredRows || [];
+      let removed = null;
+      const nextItems = [];
+      for (let i = 0; i < items.length; i++) {
+        if (items[i].row === row) removed = items[i];
+        else nextItems.push(items[i]);
+      }
+      STATE.filteredRows = nextItems;
+      if (removed && STATE.gridLiveItems) {
+        const at = STATE.gridLiveItems.indexOf(removed);
+        if (at >= 0) STATE.gridLiveItems.splice(at, 1);
+      }
       if (tr) tr.remove();
+      refreshGridRowDomIndexes();
+      indexGridCells();
     }
 
     function enqueueGridSave(rowId, task) {
@@ -1986,6 +2418,7 @@
         STATE.gridInflight = Math.max(0, STATE.gridInflight - 1);
         setGridStatus(STATE.gridInflight ? 'Saving…' : 'Saved');
         const input = gridInputEl(row, col.idx);
+        if (input) input.classList.toggle('is-dirty', Boolean(STATE.gridPending[gridPendingKey(row._id, col.idx)]));
         const cell = input && input.closest('td');
         if (cell) cell.classList.remove('is-saving');
       }

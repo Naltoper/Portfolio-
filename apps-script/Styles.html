@@ -329,11 +329,19 @@
   }
   .grid-input.is-num { text-align: right; font-family: var(--font-mono); }
   .grid-input:focus { outline: 2px solid var(--brand-blue); border-color: var(--brand-blue); }
+  .grid-input.is-dirty { border-color: #E8A317; background: #FFF8E8; }
   .grid-pair { display: flex; flex-direction: column; gap: 4px; }
   td.is-saving .grid-input { border-color: var(--amber-border); }
   button.id-badge { cursor: pointer; }
   button.id-badge:hover { border-color: var(--brand-blue); color: var(--brand-blue); }
-  .data-table.is-grid-edit tbody tr.is-grid-row { cursor: default; background: #F8FBFF; }
+  .data-table.is-grid-edit tbody tr.is-grid-row {
+    cursor: default; background: #F8FBFF;
+    height: var(--grid-edit-row-min, 52px);
+    min-height: var(--grid-edit-row-min, 52px);
+  }
+  .data-table.is-grid-edit tbody tr.is-grid-row > td {
+    height: var(--grid-edit-row-min, 52px);
+  }
   .data-table.is-grid-edit tbody tr.is-grid-row:hover { background: #F8FBFF; }
   .data-table.is-grid-edit th.sticky-col-2,
   .data-table.is-grid-edit td.sticky-col-2 {
