@@ -7,7 +7,7 @@
 import http from 'node:http';
 import fs from 'node:fs';
 import vm from 'node:vm';
-import { buildShiftedTopicWorkbook, buildWorkbook, createRuntime, SAMPLE_PROJECTS } from '../test/gas-runtime.mjs';
+import { buildAirbusWorkbook, buildWorkbook, createRuntime, SAMPLE_PROJECTS } from '../test/gas-runtime.mjs';
 
 const appDir = new URL('../apps-script/', import.meta.url);
 const port = Number(process.env.PORT || 8767);
@@ -42,7 +42,7 @@ function loadApp(workbook) {
 }
 
 const apps = {
-  shifted: loadApp(buildShiftedTopicWorkbook()),
+  airbus: loadApp(buildAirbusWorkbook()),
   classic: loadApp(buildWorkbook({ withSystemSheets: true, projects: SAMPLE_PROJECTS }))
 };
 
@@ -75,8 +75,8 @@ window.google.script = { run: (function () {
 })() };
 </script>
 <div style="position:sticky;top:0;z-index:80;display:flex;gap:16px;align-items:center;justify-content:space-between;padding:8px 16px;background:#10243E;color:#F4F7FB;font:13px/1.4 Inter,Segoe UI,sans-serif;">
-  <span>Classeur d’exemple en mémoire. Ce n’est pas le Google Sheet Airbus. Les saisies restent dans cette session.</span>
-  <span style="white-space:nowrap;"><a href="/" style="color:#D6E4FF;">Topic type</a> · <a href="/classic" style="color:#D6E4FF;">Sans colonne Type</a></span>
+  <span>Classeur d’exemple en mémoire : colonnes du Sheet Airbus, topics fictifs. Ce n’est pas le Google Sheet Airbus. Les saisies restent dans cette session.</span>
+  <span style="white-space:nowrap;"><a href="/" style="color:#D6E4FF;">Structure Airbus</a> · <a href="/classic" style="color:#D6E4FF;">Sans colonne Type</a></span>
 </div>`;
 }
 
@@ -95,7 +95,7 @@ const server = http.createServer((req, res) => {
   const url = new URL(req.url || '/', 'http://127.0.0.1');
   const kind = url.pathname === '/classic' || url.pathname === '/classic/' || url.pathname === '/classic/rpc'
     ? 'classic'
-    : 'shifted';
+    : 'airbus';
 
   if (req.method === 'POST' && (url.pathname === '/rpc' || url.pathname === '/classic/rpc')) {
     const chunks = [];

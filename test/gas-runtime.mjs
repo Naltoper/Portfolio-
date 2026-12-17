@@ -3,6 +3,9 @@
  * The real S&S sheet stays in the Airbus Helicopters domain; tests talk to this
  * workbook instead, through the same Code.gs the browser app will run.
  */
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 const MASTER_ID = '1ankQ_155NccRpJF9uuQn0dkcOHoKDZYeSCVUe19PiZ0';
 
@@ -794,6 +797,50 @@ export function validationCheckbox() {
   };
 }
 
+function putPlainRow(sheet, rowNumber, values) {
+  sheet.cells[rowNumber - 1] = values.map(value => ({ v: value, f: '', dv: null }));
+}
+
+function addSystemSheets(workbook, lastEsSeq) {
+  const snapshots = {
+    workbook,
+    name: '_SYS_SNAPSHOTS',
+    sheetId: 2,
+    hidden: true,
+    maxRows: 100,
+    cells: [],
+    merges: []
+  };
+  putPlainRow(snapshots, 1, ['MilestoneId', 'Label', 'Period', 'Order', 'Status', 'FileId', 'FileUrl', 'FrozenAt', 'FrozenBy', '', 'LastEsSeq']);
+  const milestones = [
+    ['REQUEST', 'request', 'Before OP', 0],
+    ['OP', 'OP', 'January', 1],
+    ['FC1', 'FC1', 'February \u2022 Call For Proj.', 2],
+    ['FC2', 'FC2', 'May', 3],
+    ['FC3', 'FC3', 'July', 4],
+    ['LANDING', 'Landing', 'October', 5]
+  ];
+  milestones.forEach((item, index) => {
+    putPlainRow(snapshots, index + 2, [item[0], item[1], item[2], item[3], 'LOCKED', '', '', '', '', '', index === 0 ? lastEsSeq : '']);
+  });
+
+  const users = {
+    workbook,
+    name: '_SYS_USERS',
+    sheetId: 3,
+    hidden: true,
+    maxRows: 100,
+    cells: [],
+    merges: []
+  };
+  putPlainRow(users, 1, ['Email', 'Role', 'Allowed3Digits', 'DisplayName', 'UpdatedAt']);
+  putPlainRow(users, 2, ['admin.deploy@airbus.com', 'ADMIN', 'ALL', 'Admin Deploy', '2026-01-01T00:00:00.000Z']);
+  putPlainRow(users, 3, ['editor.esa@airbus.com', 'EDITOR', 'ESA', 'Editor Esa', '2026-01-01T00:00:00.000Z']);
+  putPlainRow(users, 4, ['viewer@airbus.com', 'VIEWER', '', 'Viewer User', '2026-01-01T00:00:00.000Z']);
+
+  workbook.sheets.push(snapshots, users);
+}
+
 export function buildWorkbook({ withSystemSheets, projects }) {
   const workbook = {
     id: MASTER_ID,
@@ -853,48 +900,7 @@ export function buildWorkbook({ withSystemSheets, projects }) {
   });
   workbook.sheets.push(main);
 
-  if (withSystemSheets) {
-    const snapshots = {
-      workbook,
-      name: '_SYS_SNAPSHOTS',
-      sheetId: 2,
-      hidden: true,
-      maxRows: 100,
-      cells: [],
-      merges: []
-    };
-    putRow(snapshots, 1, ['MilestoneId', 'Label', 'Period', 'Order', 'Status', 'FileId', 'FileUrl', 'FrozenAt', 'FrozenBy']);
-    const milestones = [
-      ['REQUEST', 'request', 'Before OP', 0],
-      ['OP', 'OP', 'January', 1],
-      ['FC1', 'FC1', 'February • Call For Proj.', 2],
-      ['FC2', 'FC2', 'May', 3],
-      ['FC3', 'FC3', 'July', 4],
-      ['LANDING', 'Landing', 'October', 5]
-    ];
-    milestones.forEach((item, index) => {
-      putRow(snapshots, index + 2, [item[0], item[1], item[2], item[3], 'LOCKED', '', '', '', '']);
-    });
-    putRow(snapshots, 1, snapshots.cells[0].map(cell => cell.v).concat(['', 'LastEsSeq']));
-    snapshots.cells[0][10] = { v: 'LastEsSeq', f: '', dv: null };
-    snapshots.cells[1][10] = { v: 4, f: '', dv: null };
-
-    const users = {
-      workbook,
-      name: '_SYS_USERS',
-      sheetId: 3,
-      hidden: true,
-      maxRows: 100,
-      cells: [],
-      merges: []
-    };
-    putRow(users, 1, ['Email', 'Role', 'Allowed3Digits', 'DisplayName', 'UpdatedAt']);
-    putRow(users, 2, ['admin.deploy@airbus.com', 'ADMIN', 'ALL', 'Admin Deploy', '2026-01-01T00:00:00.000Z']);
-    putRow(users, 3, ['editor.esa@airbus.com', 'EDITOR', 'ESA', 'Editor Esa', '2026-01-01T00:00:00.000Z']);
-    putRow(users, 4, ['viewer@airbus.com', 'VIEWER', '', 'Viewer User', '2026-01-01T00:00:00.000Z']);
-
-    workbook.sheets.push(snapshots, users);
-  }
+  if (withSystemSheets) addSystemSheets(workbook, 4);
 
   return workbook;
 }
@@ -941,7 +947,7 @@ export function buildShiftedTopicWorkbook() {
   putRow(main, 4, headers);
   const typeRule = validationList(['Project', 'Operational']);
   const rows = [
-    ['', 'Project', 'ES-0001', 'Tiger - GFE dump import functionality', 'ESA', 'INT-1', 'Aero', 'Later', 'Level A', 'Later A', 'Closed', 'Group X', 80, 15, 4, 99],
+    ['', 'Project', 'ES-0001', 'Cockpit lighting retrofit', 'ESA', 'INT-1', 'Aero', 'Later', 'Level A', 'Later A', 'Closed', 'Group X', 80, 15, 4, 99],
     ['', 'Operational', 'ES-0002', 'Cabin', 'ESV', 'INT-2', 'Cabin', 'Later', 'Level B', 'Later B', 'Open', 'Group Y', 20, 3, 1, 50],
     ['', 'Project', '', '', '', '', '', '', '', '', '', '', '', '', '', '']
   ];
@@ -962,6 +968,206 @@ export function buildShiftedTopicWorkbook() {
   putRow(users, 1, ['Email', 'Role', 'Allowed3Digits', 'DisplayName', 'UpdatedAt']);
   putRow(users, 2, ['admin.deploy@airbus.com', 'ADMIN', 'ALL', 'Admin Deploy', '2026-01-01T00:00:00.000Z']);
   workbook.sheets.push(snapshots, users);
+  return workbook;
+}
+
+/**
+ * The column layout of the Airbus sheet, from test/fixtures/airbus-sheet-structure.csv.
+ * Rows 1 to 4 are the sheet's own rows 1 to 4 as exported (totals, categories,
+ * years, column titles, spacing and line breaks included). The topic rows are
+ * fictional. A CSV export holds no merges, dropdowns or formulas, so those are
+ * added below: merges follow the category blocks of rows 2 and 3, dropdowns sit
+ * on the columns that hold list values, and four columns plus the totals row
+ * carry formulas.
+ */
+export const AIRBUS_STRUCTURE_CSV = path.join(path.dirname(fileURLToPath(import.meta.url)), 'fixtures', 'airbus-sheet-structure.csv');
+
+export function parseCsv(text) {
+  const rows = [];
+  let row = [];
+  let field = '';
+  let quoted = false;
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    if (quoted) {
+      if (ch === '"' && text[i + 1] === '"') {
+        field += '"';
+        i += 1;
+      } else if (ch === '"') {
+        quoted = false;
+      } else {
+        field += ch;
+      }
+    } else if (ch === '"') {
+      quoted = true;
+    } else if (ch === ',') {
+      row.push(field);
+      field = '';
+    } else if (ch === '\n' || ch === '\r') {
+      if (ch === '\r' && text[i + 1] === '\n') i += 1;
+      row.push(field);
+      rows.push(row);
+      row = [];
+      field = '';
+    } else {
+      field += ch;
+    }
+  }
+  if (field !== '' || row.length) {
+    row.push(field);
+    rows.push(row);
+  }
+  return rows;
+}
+
+function cleanHeader(label) {
+  return String(label || '').replace(/\s+/g, ' ').trim();
+}
+
+const AIRBUS_LISTS = (() => {
+  const yesNo = ['Yes', 'No'];
+  const gates = ['G0', 'G1', 'G2', 'G3', 'G4', 'G5', 'G6', 'G7', 'G8', 'G9'];
+  const forums = ['Forum Alpha', 'Forum Beta', 'Forum Gamma'];
+  const statuses = ['To be checked', 'Under arbitration', 'Approved', 'Rejected'];
+  const funding1 = ['Program', 'Sustaining'];
+  const funding2 = ['Program Kestrel', 'Program Osprey', 'Sustaining'];
+  return {
+    'Topic type': ['Project', 'Operational'],
+    'Operational impacts expected?': yesNo,
+    'Financial impacts expected?': yesNo,
+    'Any NRC to fund?': yesNo,
+    'Any CAPEX for funding NRC?': yesNo,
+    'Involvement of Work Councils/ Unions?': yesNo,
+    'Impact on organization?': yesNo,
+    'Impact on CES processes?': yesNo,
+    'Management of suppliers packages?': yesNo,
+    'Project duration expected?': ['< 1 year', '1-2 years', '> 2 years'],
+    'Internal status ESx': ['Ongoing', 'On hold', 'Closed'],
+    'Region': ['Europe', 'Americas', 'Asia'],
+    'IM dpt needed (EI)': yesNo,
+    'Methodology': ['Quality Gates', 'Agile'],
+    'Methodology gate': gates,
+    'Maturity harmonized': gates,
+    'Forum': forums,
+    'Status 2027': statuses,
+    'Funding Level 1': funding1,
+    'Funding Level 2': funding2,
+    'Strategy 2035 Shift': ['Industrial', 'Business'],
+    'S&S Priority': ['P1', 'P2', 'P3', 'N/A'],
+    'Change effort (results of CM sizing tool) Simple (0/33%) | Important (33/66%) | Complex (66/100%)': ['Simple', 'Important', 'Complex'],
+    '\u26A0 Reg. Veto': yesNo,
+    'Forum 2028': forums,
+    'Status 2028': statuses,
+    'Funding Level 1 2028': funding1,
+    'Funding Level 2 2028': funding2,
+    'Arbitration Level 1': funding1,
+    'Arbitration Level 2': funding2
+  };
+})();
+
+const AIRBUS_FORMULAS = {
+  'Project complexity score': r => '=COUNTIF(E' + r + ':N' + r + ',"Yes")',
+  'Project complexity label': r => '=IF(P' + r + '>=5,"Complex",IF(P' + r + '>=3,"Important","Simple"))',
+  'SCORE /100': r => '=ROUND((DR' + r + '*25+DS' + r + '*25+DT' + r + '*15+DU' + r + '*15+DV' + r + '*10+DW' + r + '*10)/5,0)',
+  'Score Priority': r => '=IF(DX' + r + '>=70,"1 Absolute Priority",IF(DX' + r + '>=40,"2 High","3 Medium Priority"))'
+};
+
+function blockMerges(rowValues, rowIndex0, limits) {
+  const merges = [];
+  const starts = [];
+  rowValues.forEach((value, c) => {
+    if (cleanHeader(value)) starts.push(c);
+  });
+  starts.forEach((start, i) => {
+    let end = i + 1 < starts.length ? starts[i + 1] : rowValues.length;
+    const limit = limits ? limits.find(item => start >= item.start && start < item.end) : null;
+    if (limit && end > limit.end) end = limit.end;
+    if (end - start > 1) {
+      merges.push({ startRowIndex: rowIndex0, endRowIndex: rowIndex0 + 1, startColumnIndex: start, endColumnIndex: end });
+    }
+  });
+  return merges;
+}
+
+function airbusCellValue(text) {
+  if (/^-?\d+(\.\d+)?$/.test(text)) return Number(text);
+  const iso = text.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (iso) return new Date(Number(iso[1]), Number(iso[2]) - 1, Number(iso[3]));
+  return text;
+}
+
+export function readAirbusStructure() {
+  const rows = parseCsv(fs.readFileSync(AIRBUS_STRUCTURE_CSV, 'utf8'));
+  return {
+    totals: rows[0],
+    categories: rows[1],
+    years: rows[2],
+    headers: rows[3],
+    topics: rows.slice(4).filter(row => row.some(value => value !== ''))
+  };
+}
+
+export function buildAirbusWorkbook({ withSystemSheets = true, topics } = {}) {
+  const structure = readAirbusStructure();
+  const width = structure.headers.length;
+  const workbook = {
+    id: MASTER_ID,
+    title: 'S&S Portfolio (Airbus structure, fictional topics)',
+    timeZone: 'Europe/Paris',
+    sheets: []
+  };
+  const l1Merges = blockMerges(structure.categories, 1, null);
+  const l1Blocks = l1Merges.map(m => ({ start: m.startColumnIndex, end: m.endColumnIndex }));
+  const main = {
+    workbook,
+    name: 'S&S Projects Database',
+    sheetId: 1419181878,
+    hidden: false,
+    maxRows: 1000,
+    cells: [],
+    merges: l1Merges.concat(blockMerges(structure.years, 2, l1Blocks))
+  };
+
+  const labels = structure.headers.map(cleanHeader);
+  const dataRows = topics || structure.topics;
+  const firstData = 5;
+  const lastData = firstData + dataRows.length - 1;
+
+  const totals = structure.totals.map((text, c) => {
+    const value = airbusCellValue(text);
+    if (typeof value !== 'number') return { v: value, f: '', dv: null };
+    const letter = numberToCol(c + 1);
+    return { v: value, f: '=SUM(' + letter + firstData + ':' + letter + ')', dv: null };
+  });
+  main.cells[0] = totals;
+  [structure.categories, structure.years, structure.headers].forEach((line, i) => {
+    putPlainRow(main, i + 2, line.slice());
+  });
+
+  const rules = labels.map(label => (AIRBUS_LISTS[label] ? validationList(AIRBUS_LISTS[label]) : null));
+  dataRows.forEach((values, index) => {
+    const rowNumber = firstData + index;
+    const line = [];
+    for (let c = 0; c < width; c++) {
+      const text = values[c] == null ? '' : values[c];
+      const value = typeof text === 'string' ? airbusCellValue(text) : text;
+      const formula = AIRBUS_FORMULAS[labels[c]] ? AIRBUS_FORMULAS[labels[c]](rowNumber) : '';
+      line.push({ v: value, f: formula, dv: rules[c] });
+    }
+    main.cells[rowNumber - 1] = line;
+  });
+  if (lastData < firstData) {
+    main.cells[4] = labels.map((_label, c) => ({ v: '', f: '', dv: rules[c] }));
+  }
+  workbook.sheets.push(main);
+
+  if (withSystemSheets) {
+    const seq = dataRows.reduce((max, row) => {
+      const m = String(row[0] || '').match(/^ES-(\d+)$/);
+      return m ? Math.max(max, Number(m[1])) : max;
+    }, 0);
+    addSystemSheets(workbook, seq);
+  }
   return workbook;
 }
 
