@@ -38,8 +38,10 @@ const APP_CONFIG = Object.freeze({
   // layout as the master tab (row 2 category, row 3 sub-category, row 4 titles).
   BUDGET_TAB: {
     ALIASES: ['BUDGET', 'Budget', 'Budget lines', 'Topics Budget'],
-    // A column whose title matches this, and that has a dropdown, holds the line
-    // type (Savings, RC, NRC OPEX…). A new topic gets one line per choice.
+    // The line type of the tab is its Forum column: a new topic gets one line
+    // per Forum choice, and each forum a topic has keeps at least one line.
+    LINE_TYPE_HEADER_RE: /^forums?$/i,
+    // Without a Forum column, a column with a dropdown whose title matches this.
     TYPE_HEADER_RE: /^((budget|cost|line|spend(ing)?|expense|amount|financial)\s*)?(type|nature|category|kind|metric)$/i,
     SCAN_ROWS: 8
   },
@@ -3175,6 +3177,9 @@ const BudgetModule = (() => {
     }
     let typeCol = -1;
     for (let c = 0; c < columns.length && typeCol < 0; c++) {
+      if (!columns[c].role && APP_CONFIG.BUDGET_TAB.LINE_TYPE_HEADER_RE.test(columns[c].label)) typeCol = c;
+    }
+    for (let c = 0; c < columns.length && typeCol < 0; c++) {
       const col = columns[c];
       if (col.role || !col.options) continue;
       if (APP_CONFIG.BUDGET_TAB.TYPE_HEADER_RE.test(col.label)) typeCol = c;
@@ -3398,7 +3403,25 @@ const BudgetModule = (() => {
 
   // Writes one topic's lines. The caller holds the script lock.
   // lines: [{ row, base: { colIdx: value }, values: { colIdx: value } }]; row 0 is a new line.
-  function writeLinesLocked_(ss, effectiveUser, projectId, lines, expectedSig) {
+  // A line's type (forum) may change only while another line of the topic keeps it.
+  function assertTypesKept_(sheet, lastCol, idCol, typeCol, projectId, typeChanges) {
+    const current = readTopicLines_(sheet, lastCol, idCol, projectId);
+    const label = v => String(v == null ? '' : v).trim();
+    const before = {};
+    current.forEach(line => { const t = label(line.v[typeCol]); if (t) before[t] = true; });
+    const after = {};
+    current.forEach(line => {
+      const t = Object.prototype.hasOwnProperty.call(typeChanges, line._row) ? label(typeChanges[line._row]) : label(line.v[typeCol]);
+      if (t) after[t] = true;
+    });
+    const lost = Object.keys(before).filter(t => !after[t]);
+    if (lost.length) {
+      throw new Error('Each forum keeps its BUDGET line: ' + projectId + ' would have no line left for "' + lost.join('", "') + '". Add a line for another forum instead. Nothing was saved.');
+    }
+  }
+
+  // createTopic: the topic is new, so every type choice it lacks gets a line.
+  function writeLinesLocked_(ss, effectiveUser, projectId, lines, expectedSig, createTopic) {
     const sheet = findSheet_(ss);
     if (!sheet) throw new Error('The BUDGET tab was not found in the spreadsheet.');
     const lastCol = sheet.getLastColumn();
@@ -3408,10 +3431,9 @@ const BudgetModule = (() => {
       CacheHelper.remove(CACHE_KEYS.BUDGET_TAB);
       throw new Error('BUDGET tab columns were modified since you opened the app. Nothing was saved — click Refresh and try again.');
     }
-    const needsTypes = lines.some(line => line && line.useDefaultTypes);
     const { columns, idCol, typeCol } = buildColumns_(
       lastCol, top,
-      needsTypes ? readValidations_(sheet, lastCol).colOptions : null,
+      createTopic ? readValidations_(sheet, lastCol).colOptions : null,
       null
     );
     if (idCol < 0) throw new Error('BUDGET tab structure error: no "Topic ID S&S" column on row 4.');
@@ -3420,11 +3442,26 @@ const BudgetModule = (() => {
 
     const updates = (lines || []).filter(line => line && Number(line.row) >= APP_CONFIG.ROWS.DATA_START);
     let additions = (lines || []).filter(line => line && !(Number(line.row) >= APP_CONFIG.ROWS.DATA_START));
-    if (additions.some(line => line.useDefaultTypes)) {
+    if (createTopic) {
       const types = typeCol >= 0 ? (columns[typeCol].options || []) : [];
-      additions = types.length
-        ? types.map(type => ({ values: { [typeCol]: type } }))
-        : [{ values: {} }];
+      const has = {};
+      additions.forEach(line => {
+        const t = String((line.values || {})[typeCol] == null ? '' : line.values[typeCol]).trim();
+        if (t) has[t] = true;
+      });
+      const missing = types.filter(type => !has[type]).map(type => ({ values: { [typeCol]: type } }));
+      additions = missing.concat(additions.filter(line => {
+        // A blank line is dropped when the type lines already stand for the topic.
+        return types.length === 0 || Object.keys(line.values || {}).some(k => String(line.values[k] == null ? '' : line.values[k]).trim() !== '');
+      }));
+      if (!additions.length) additions = [{ values: {} }];
+      const order = {};
+      types.forEach((type, i) => { order[type] = i; });
+      const rank = line => {
+        const t = String((line.values || {})[typeCol] == null ? '' : line.values[typeCol]).trim();
+        return Object.prototype.hasOwnProperty.call(order, t) ? order[t] : types.length;
+      };
+      additions = additions.map((line, i) => ({ line, i })).sort((a, b) => (rank(a.line) - rank(b.line)) || (a.i - b.i)).map(x => x.line);
     }
 
     const conflicts = [];
@@ -3476,6 +3513,14 @@ const BudgetModule = (() => {
       });
     });
 
+    if (typeCol >= 0) {
+      const typeChanges = {};
+      pending.forEach(item => item.changes.forEach(change => {
+        if (change.c === typeCol) typeChanges[item.row] = change.value;
+      }));
+      if (Object.keys(typeChanges).length) assertTypesKept_(sheet, lastCol, idCol, typeCol, projectId, typeChanges);
+    }
+
     pending.forEach(item => writeSpans_(sheet, item.row, item.changes));
 
     if (additions.length) {
@@ -3500,10 +3545,12 @@ const BudgetModule = (() => {
       const dest = sheet.getRange(startRow, 1, block.length, lastCol);
       dest.setValues(block);
       if (refRow) {
-        // One call per kind: a one-row source is repeated over the new block.
+        // Dropdowns and number formats of the last line, not its whole format:
+        // PASTE_FORMAT would also copy its borders (the black lines closing the table).
         const ref = sheet.getRange(refRow, 1, 1, lastCol);
-        ref.copyTo(dest, SpreadsheetApp.CopyPasteType.PASTE_FORMAT, false);
         ref.copyTo(dest, SpreadsheetApp.CopyPasteType.PASTE_DATA_VALIDATION, false);
+        const numberFormats = ref.getNumberFormats()[0];
+        dest.setNumberFormats(block.map(() => numberFormats));
         let c = 0;
         while (c < lastCol) {
           const isFormula = col => col !== idCol && refFormulas[col] && String(refFormulas[col]).charAt(0) === '=';
@@ -3532,13 +3579,12 @@ const BudgetModule = (() => {
   }
 
   // Called by the topic creation, inside its lock. budgetLines comes from the
-  // form; without it the topic gets one line per line type.
+  // form; whatever it holds, the topic gets one line per forum (line type).
   function addLinesForNewTopic(ss, effectiveUser, projectId, budgetLines) {
     if (!findSheet_(ss)) return null;
-    const lines = Array.isArray(budgetLines) && budgetLines.length
-      ? budgetLines.map(line => ({ values: (line && line.values) || {} }))
-      : [{ useDefaultTypes: true }];
-    return writeLinesLocked_(ss, effectiveUser, projectId, lines, '');
+    const lines = (Array.isArray(budgetLines) ? budgetLines : [])
+      .map(line => ({ values: (line && line.values) || {} }));
+    return writeLinesLocked_(ss, effectiveUser, projectId, lines, '', true);
   }
 
   function saveLines(effectiveUser, payload) {

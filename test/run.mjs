@@ -7,7 +7,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import vm from 'node:vm';
 import { fileURLToPath } from 'node:url';
-import { BUDGET_LINE_TYPES, buildAirbusWorkbook, buildWorkbook, readAirbusBudgetTab, buildShiftedTopicWorkbook, createRuntime, readAirbusStructure, SAMPLE_PROJECTS, validationList } from './gas-runtime.mjs';
+import { buildAirbusWorkbook, buildWorkbook, readAirbusBudgetTab, buildShiftedTopicWorkbook, createRuntime, readAirbusStructure, SAMPLE_PROJECTS, validationList } from './gas-runtime.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const appDir = path.join(root, 'apps-script');
@@ -1185,13 +1185,18 @@ check('the BUDGET tab is never taken for the master tab, even when it comes firs
   assert.deepEqual(plain(opened.initialTab.missingRoles), []);
 });
 
+const FORUMS = ['Forum Alpha', 'Forum Beta', 'Forum Gamma', 'Forum Delta', 'Forum Epsilon', 'Forum Zeta'];
 const budgetAfterCreate = () => {
   const cells = budgetCells(buildAirbusWorkbook());
-  cells.push(['ES-0005', ...new Array(11).fill('')]);
+  FORUMS.forEach(forum => {
+    const line = ['ES-0005', ...new Array(11).fill('')];
+    line[8] = forum;
+    cells.push(line);
+  });
   return cells;
 };
 
-check('topic edits and freezing keep the BUDGET lines; creating ES-0005 appended one blank line for it', () => {
+check('topic edits and freezing keep the BUDGET lines; creating ES-0005 appended one line per forum', () => {
   assert.deepEqual(budgetCells(airbus.master), budgetAfterCreate());
   const op = airbus.app.apiAdminMilestoneAction({ milestoneId: 'OP', action: 'LOCK' });
   assert.equal(op.ok, true);
@@ -1245,14 +1250,15 @@ check('the BUDGET tab reads with its sub-categories, dropdowns and lines per top
   assert.equal(data.available, true);
   assert.equal(data.sheetName, 'BUDGET');
   assert.equal(data.idCol, 0);
-  assert.equal(data.typeCol, -1);
+  assert.equal(data.typeCol, 8);
+  assert.equal(data.columns[8].role, 'LINE_TYPE');
   assert.equal(data.columns.length, 12);
   assert.equal(data.columns[1].label, '2026');
   assert.equal(data.columns[1].catL2, 'Budget');
   assert.equal(data.columns[1].type, 'number');
   assert.equal(data.columns[8].catL2, 'Funding');
   assert.equal(data.columns[8].type, 'select');
-  assert.deepEqual(plain(data.columns[8].options), ['Forum Alpha', 'Forum Beta', 'Forum Gamma']);
+  assert.deepEqual(plain(data.columns[8].options), FORUMS);
   assert.equal(data.lines.length, 5);
   assert.equal(budgetRowsOf(data, 'ES-0001').length, 2);
   const cached = must(budgetBook.app.apiGetBudgetLines({}), 'budget cached');
@@ -1330,12 +1336,12 @@ check('a BUDGET save is refused on a stale value, a wrong row, a foreign scope o
   assert.equal(sheetCell(budgetBook.master, 'BUDGET', line._row, 2).v, 75);
 });
 
-check('a new topic gets one BUDGET line per line type when the tab has a type dropdown', () => {
+check('a new topic gets one BUDGET line per forum, the Forum column winning over any other type column', () => {
   const typed = loadApp(buildAirbusWorkbook({ budgetTypeColumn: true }));
   const data = must(typed.app.apiGetBudgetLines({ force: true }), 'typed read');
-  assert.equal(data.typeCol, 1);
-  assert.equal(data.columns[1].role, 'LINE_TYPE');
-  assert.deepEqual(plain(data.columns[1].options), BUDGET_LINE_TYPES);
+  const forumCol = data.columns.findIndex(col => col.label === 'Forum');
+  assert.equal(data.typeCol, forumCol);
+  assert.deepEqual(plain(data.columns[forumCol].options), FORUMS);
   const boot = must(typed.app.apiBootstrap(), 'typed boot');
   const cols = boot.initialTab.schema;
   const created = must(typed.app.apiSaveProject({
@@ -1343,23 +1349,22 @@ check('a new topic gets one BUDGET line per line type when the tab has a type dr
     expectedHeaderSig: boot.initialTab.headerSig,
     valuesByKey: {
       [cols.find(col => col.role === 'TOPIC_TYPE').key]: 'Operational',
-      [cols.find(col => col.role === 'NAME').key]: 'Typed budget topic',
+      [cols.find(col => col.role === 'NAME').key]: 'Forum budget topic',
       [cols.find(col => col.role === 'OWNER_3D').key]: 'ESA'
     }
   }), 'typed create');
   assert.equal(created.projectRow._id, 'ES-0005');
-  assert.equal(created.budget.lines.length, BUDGET_LINE_TYPES.length);
-  assert.deepEqual(plain(created.budget.lines.map(line => line.v[1])), BUDGET_LINE_TYPES);
-  BUDGET_LINE_TYPES.forEach((type, i) => {
+  assert.deepEqual(plain(created.budget.lines.map(line => line.v[forumCol])), FORUMS);
+  FORUMS.forEach((forum, i) => {
     assert.equal(sheetCell(typed.master, 'BUDGET', 10 + i, 1).v, 'ES-0005');
-    assert.equal(sheetCell(typed.master, 'BUDGET', 10 + i, 2).v, type);
+    assert.equal(sheetCell(typed.master, 'BUDGET', 10 + i, forumCol + 1).v, forum);
   });
   const lines = must(typed.app.apiGetBudgetLines({}), 'typed cache');
-  assert.equal(lines.lines.filter(line => line.id === 'ES-0005').length, BUDGET_LINE_TYPES.length);
+  assert.equal(lines.lines.filter(line => line.id === 'ES-0005').length, FORUMS.length);
 });
 
-check('a topic created from the form writes the BUDGET lines it was given', () => {
-  const book = loadApp(buildAirbusWorkbook({ budgetTypeColumn: true }));
+check('a topic created from the form keeps one line per forum plus the extra lines it was given', () => {
+  const book = loadApp(buildAirbusWorkbook());
   const boot = must(book.app.apiBootstrap(), 'form boot');
   const cols = boot.initialTab.schema;
   const created = must(book.app.apiSaveProject({
@@ -1370,17 +1375,49 @@ check('a topic created from the form writes the BUDGET lines it was given', () =
       [cols.find(col => col.role === 'NAME').key]: 'Form budget topic',
       [cols.find(col => col.role === 'OWNER_3D').key]: 'ESA'
     },
-    budgetLines: [{ values: { 1: 'RC', 2: '30' } }, { values: { 1: 'Savings' } }, { values: {} }]
+    budgetLines: [
+      { values: { 8: 'Forum Beta', 1: '30' } },
+      { values: { 8: 'Forum Beta', 2: '5' } },
+      { values: { 8: 'Forum Zeta' } },
+      { values: {} }
+    ]
   }), 'form create');
-  assert.equal(created.budget.addedRows, 3);
-  assert.equal(sheetCell(book.master, 'BUDGET', 10, 2).v, 'RC');
-  assert.equal(sheetCell(book.master, 'BUDGET', 10, 3).v, 30);
-  assert.equal(sheetCell(book.master, 'BUDGET', 11, 2).v, 'Savings');
-  assert.equal(sheetCell(book.master, 'BUDGET', 12, 1).v, 'ES-0005');
-  assert.equal(sheetCell(book.master, 'BUDGET', 12, 2).v, '');
+  assert.equal(created.budget.addedRows, 7);
+  const forums = [];
+  for (let r = 10; r <= 16; r++) {
+    assert.equal(sheetCell(book.master, 'BUDGET', r, 1).v, 'ES-0005');
+    forums.push(sheetCell(book.master, 'BUDGET', r, 9).v);
+  }
+  assert.deepEqual(forums, ['Forum Alpha', 'Forum Beta', 'Forum Beta', 'Forum Gamma', 'Forum Delta', 'Forum Epsilon', 'Forum Zeta']);
+  assert.equal(sheetCell(book.master, 'BUDGET', 11, 2).v, 30);
+  assert.equal(sheetCell(book.master, 'BUDGET', 12, 3).v, 5);
+  assert.equal(sheetCell(book.master, 'BUDGET', 17, 1).v, '');
 });
 
-check('new BUDGET lines take the formulas, formats and dropdowns of the last line', () => {
+check('a topic keeps a BUDGET line for each of its forums', () => {
+  const book = loadApp(buildAirbusWorkbook());
+  const data = must(book.app.apiGetBudgetLines({ force: true }), 'forum read');
+  const alpha = data.lines.find(line => line.id === 'ES-0001' && line.v[8] === 'Forum Alpha');
+  const lost = book.app.apiSaveBudgetLines({
+    projectId: 'ES-0001', headerSig: data.headerSig,
+    lines: [{ row: alpha._row, values: { 8: 'Forum Beta' } }]
+  });
+  assert.equal(lost.ok, false);
+  assert.match(lost.error, /no line left for "Forum Alpha"/);
+  assert.equal(sheetCell(book.master, 'BUDGET', alpha._row, 9).v, 'Forum Alpha');
+  const added = must(book.app.apiSaveBudgetLines({
+    projectId: 'ES-0001', headerSig: data.headerSig,
+    lines: [{ row: 0, values: { 8: 'Forum Alpha', 1: '9' } }]
+  }), 'second alpha line');
+  const extra = added.lines.find(line => line._row !== alpha._row && line.v[8] === 'Forum Alpha');
+  must(book.app.apiSaveBudgetLines({
+    projectId: 'ES-0001', headerSig: data.headerSig,
+    lines: [{ row: alpha._row, values: { 8: 'Forum Delta' } }]
+  }), 'alpha kept by the extra line');
+  assert.equal(sheetCell(book.master, 'BUDGET', extra._row, 9).v, 'Forum Alpha');
+});
+
+check('new BUDGET lines take the formulas, number formats and dropdowns of the last line, not its borders', () => {
   const book = buildAirbusWorkbook();
   const sheet = book.sheets.find(item => item.name === 'BUDGET');
   sheet.cells[8][7] = { v: 0, f: '=B9+C9', dv: null };
@@ -1396,6 +1433,7 @@ check('new BUDGET lines take the formulas, formats and dropdowns of the last lin
   assert.equal(sheetCell(app.master, 'BUDGET', 11, 8).f, '=B11+C11');
   assert.equal(sheetCell(app.master, 'BUDGET', 11, 9).v, 'Forum Alpha');
   assert.ok(sheetCell(app.master, 'BUDGET', 11, 9).dv, 'the dropdown is copied');
+  assert.notEqual(sheetCell(app.master, 'BUDGET', 11, 9).format, true, 'no border or fill is copied from the last line');
   assert.equal(sheetCell(app.master, 'BUDGET', 10, 1).v, 'ES-0003');
   assert.equal(sheetCell(app.master, 'BUDGET', 11, 1).v, 'ES-0003');
 });
