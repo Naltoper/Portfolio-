@@ -42,7 +42,26 @@ Ouvre la page servie par cette commande. C’est la vraie interface, branchée s
 
 Les totaux de la ligne 1 sont ceux des topics fictifs. Un export CSV ne contient ni fusions, ni listes déroulantes, ni formules : `buildAirbusWorkbook()` dans `test/gas-runtime.mjs` les ajoute. Les fusions suivent les blocs des lignes 2 et 3. Les listes sont posées sur les colonnes à valeurs de liste. Des formules sont posées sur `Project complexity score`, `Project complexity label`, `SCORE /100`, `Score Priority` et sur les totaux. Ces trois éléments sont supposés : à corriger ici si le Sheet diffère.
 
-`test/fixtures/airbus-budget-tab.csv` reprend de la même façon l’onglet `BUDGET` du classeur : 12 colonnes (`Topic ID S&S`, budget 2026 à 2032, `Forum`, `Funding Level 1`, `Funding Level 2`, `WBS elements`), les quatre lignes d’en-tête telles quelles, puis des lignes **fictives**, une par ligne de financement (un topic peut en avoir plusieurs). L’appli ne lit pas cet onglet. Il est dans le classeur de test pour que les tests voient le classeur tel qu’il est : l’appli ne doit pas le prendre pour l’onglet maître, ne doit pas le modifier, et le gel d’un jalon le recopie sans y toucher. Les fusions et les listes de cet onglet sont supposées, comme pour l’onglet maître.
+`test/fixtures/airbus-budget-tab.csv` reprend de la même façon l’onglet `BUDGET` du classeur : 12 colonnes (`Topic ID S&S`, budget 2026 à 2032, `Forum`, `Funding Level 1`, `Funding Level 2`, `WBS elements`), les quatre lignes d’en-tête telles quelles, puis des lignes **fictives**, une par ligne de financement (un topic peut en avoir plusieurs). L’appli ne doit pas le prendre pour l’onglet maître, et le gel d’un jalon le recopie tel quel. Les fusions et les listes de cet onglet sont supposées, comme pour l’onglet maître.
+
+## Onglet BUDGET dans l’appli
+
+L’onglet est trouvé par son nom (`BUDGET`, `Budget`, `Budget lines`, `Topics Budget`) et lu une fois en arrière-plan au démarrage, sans bloquer le tableau. Ses lignes sont rattachées aux topics par la colonne `Topic ID S&S`.
+
+- **Vue détaillée d’un topic** : une catégorie « BUDGET tab » liste les lignes du topic, regroupées sous les sous-catégories de l’onglet (`Budget`, `Funding`). Les cellules se modifient sur place et « + Add budget line » ajoute une ligne. Les lignes ajoutées sont écrites **à la fin de l’onglet**, avec les formats, listes et formules de la dernière ligne. Les cellules à formule restent en lecture.
+- **Création d’un topic** : le formulaire propose une ligne par choix de la liste « type de ligne » (Savings, RC, NRC OPEX, NRC CAPEX…), que l’on peut remplir, compléter ou retirer. À la création, ces lignes sont écrites avec le nouvel ID. Une duplication reprend les lignes du topic source.
+- **Tableau** : un petit bouton sur l’ID déplie les lignes BUDGET du topic sous sa ligne (en lecture, avec « Open in topic » pour les modifier).
+
+La colonne « type de ligne » est reconnue par un titre de la forme `Budget type`, `Line type`, `Type`, `Nature`, `Category` portant une liste déroulante. **L’onglet BUDGET actuel n’en a pas** : tant qu’elle n’existe pas, un nouveau topic reçoit une seule ligne vide. Les tests utilisent aussi une variante avec une colonne fictive `Budget type`.
+
+Les écritures suivent les mêmes règles que l’onglet maître : verrou, contrôle des en-têtes, garde de conflit (valeur d’origine envoyée avec chaque cellule), périmètre 3Digit du topic et droits par catégorie (`BUDGET` dans « Category access »).
+
+## Chargement et réactivité
+
+- Ouverture : 10 topics s’affichent tout de suite, puis le reste arrive par paquets de 1 000 lignes. Pendant ce chargement l’appli est en **lecture seule** (bandeau orange, « + Add Topic » grisé). Les paquets sont gardés en cache, si bien que l’ouverture suivante sert tout en un appel.
+- En arrière-plan, hors de la file d’enregistrement : l’onglet BUDGET, puis les onglets de jalons déverrouillés (ouverts ensuite sans attente).
+- Les listes déroulantes alimentées par une plage sont lues en un seul appel `batchGet`.
+- Les enregistrements sont optimistes : l’écran change tout de suite, l’écriture part dans une file, et l’écran revient en arrière si le Sheet refuse.
 
 Quand l’équipe Sheet change les colonnes, remplacer les quatre premières lignes du CSV par le nouvel export, garder des lignes de topics fictives, puis lancer `npm test`.
 
@@ -54,7 +73,9 @@ npm test
 
 Le test charge le vrai `Code.gs` dans un substitut des services Apps Script (Spreadsheet, Sheets API, Cache, Properties, Lock, Drive, People, Session). Le classeur local reprend la forme attendue par le code : quatre lignes d’en-tête, colonnes `Project ID S&S`, `Project Name` et `Dpt Owner 3D`, catégories fusionnées, feuilles `_SYS_USERS` et `_SYS_SNAPSHOTS`. Un second classeur place `Topic type` en colonne B et `Topic Name` en colonne C, avec des colonnes leurres (`Project ID internal`, `Forum 2027`, `Funding Level 1 2027`) et une année `2 026` écrite avec un espace insécable.
 
-Une troisième série ouvre le classeur construit sur la structure Airbus : 139 colonnes, rôles trouvés par leur titre, 9 catégories, 56 colonnes budget de 2026 à 2032, listes, formules, mise à jour par un éditeur ESA, conflit, création d’un topic et gel d’un jalon. Quatre vérifications portent sur l’onglet `BUDGET`.
+Une troisième série ouvre le classeur construit sur la structure Airbus : 139 colonnes, rôles trouvés par leur titre, 9 catégories, 56 colonnes budget de 2026 à 2032, listes, formules, mise à jour par un éditeur ESA, conflit, création d’un topic et gel d’un jalon. Quatre vérifications portent sur la structure de l’onglet `BUDGET`.
+
+Une dernière série couvre 2 105 topics chargés par 10 puis par 1 000, et l’onglet `BUDGET` : lecture avec sous-catégories et listes, enregistrement et ajout de lignes, refus (valeur périmée, ligne d’un autre topic, colonnes changées, 3Digit hors périmètre, catégorie en lecture seule), recopie des formules, lignes par défaut à la création avec et sans colonne de type.
 
 Cela couvre l’ouverture, le cache, les droits ADMIN / EDITOR / VIEWER, le mode démo, la création et la mise à jour chirurgicale, le rejet d’un conflit, la conservation des formules, la numérotation `ES-XXXX`, le gel et le verrouillage d’un jalon, la recherche d’annuaire, la création automatique des feuilles système, la résolution de l’onglet par gid, et le refus d’une création sans Topic type.
 
