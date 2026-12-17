@@ -3936,7 +3936,7 @@
       return ((data && data.columns) || []).filter(col => col.idx !== data.idCol);
     }
 
-    function budgetHeadHtml(cols) {
+    function budgetHeadHtml(cols, showRow) {
       const groups = [];
       cols.forEach(col => {
         const title = col.catL2 || '';
@@ -3945,11 +3945,11 @@
         else groups.push({ title: title, span: 1 });
       });
       const groupRow = groups.some(g => g.title)
-        ? '<tr class="budget-group-row"><th class="budget-row-col"></th>' +
+        ? '<tr class="budget-group-row">' + (showRow ? '<th class="budget-row-col"></th>' : '') +
             groups.map(g => '<th colspan="' + g.span + '">' + escHtml(g.title) + '</th>').join('') +
           '</tr>'
         : '';
-      const labelRow = '<tr><th class="budget-row-col">Row</th>' + cols.map(col =>
+      const labelRow = '<tr>' + (showRow ? '<th class="budget-row-col">Row</th>' : '') + cols.map(col =>
         '<th class="' + (col.type === 'number' ? 'num' : '') + '" title="' + escAttr('Column ' + col.colLetter + ' · ' + col.label) + '">' + escHtml(col.label) + '</th>'
       ).join('') + '</tr>';
       return '<thead>' + groupRow + labelRow + '</thead>';
@@ -3992,7 +3992,7 @@
       return '<input type="text" class="f-control budget-input" ' + attrs + ' value="' + escAttr(str) + '">';
     }
 
-    function budgetRowsHtml(data, lines, editable) {
+    function budgetRowsHtml(data, lines, editable, showRow) {
       const cols = budgetViewColumns(data);
       return lines.map((line, li) => {
         const label = line.row ? String(line.row) : (line.locked ? 'Saving…' : 'New');
@@ -4009,14 +4009,16 @@
           return '<td' + (cls ? ' class="' + cls + '"' : '') + (tip ? ' title="' + escAttr(tip) + '"' : '') + '>' +
             (canCell ? budgetControl(col, val, li) : budgetPlain(col, val)) + '</td>';
         }).join('');
-        return '<tr' + (line.isNew ? ' class="is-new"' : '') + '><td class="budget-row-col">' + escHtml(label) + remove + '</td>' + cells + '</tr>';
+        const rowCell = showRow ? '<td class="budget-row-col">' + escHtml(label) + remove + '</td>' : '';
+        return '<tr' + (line.isNew ? ' class="is-new"' : '') + '>' + rowCell + cells + '</tr>';
       }).join('');
     }
 
+    // compact: the fold-out under a table row, without the sheet row number.
     function budgetTableHtml(data, lines, editable, compact) {
       return '<div class="budget-table-wrap"><table class="budget-table' + (compact ? ' is-compact' : '') + '">' +
-        budgetHeadHtml(budgetViewColumns(data)) +
-        '<tbody>' + budgetRowsHtml(data, lines, editable) + '</tbody></table></div>';
+        budgetHeadHtml(budgetViewColumns(data), !compact) +
+        '<tbody>' + budgetRowsHtml(data, lines, editable, !compact) + '</tbody></table></div>';
     }
 
     function budgetStatusNote() {
