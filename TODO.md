@@ -23,6 +23,8 @@ Statuts : **Terminé** ou **Non fait**.
 | Afficher les lignes BUDGET dans la fiche topic, comme une catégorie avec ses sous-catégories | Terminé |
 | Modifier les lignes BUDGET et en ajouter depuis la fiche topic | Terminé |
 | Bouton dans le tableau pour déplier les lignes BUDGET d'un topic | Terminé |
+| Retirer la colonne « Row » du petit tableau déplié | Terminé |
+| En mode « Edit table », modifier sur place les cases du petit tableau déplié | Terminé |
 | À la création d'un topic, une ligne par Forum, avec le Forum verrouillé | Terminé |
 | Lignes ajoutées : Forum au choix, obligatoire | Terminé |
 | Refuser une modification qui laisserait un Forum du topic sans ligne | Terminé |

@@ -1440,12 +1440,14 @@ check('new BUDGET lines take the formulas, number formats and dropdowns of the l
 
 check('the page unfolds BUDGET lines in the table and edits them in the topic view', () => {
   const html = fs.readFileSync(path.join(appDir, 'Index.html'), 'utf8');
-  for (const name of ['toggleBudgetRow', 'placeBudgetSubrows', 'initModalBudget', 'addModalBudgetLine', 'persistBudgetWrite']) {
+  for (const name of ['toggleBudgetRow', 'placeBudgetSubrows', 'initModalBudget', 'addModalBudgetLine', 'persistBudgetWrite', 'budgetInlineCell', 'commitBudgetInline', 'takeBudgetPending']) {
     assert.match(html, new RegExp('function ' + name + '\\('));
   }
   assert.match(html, /callServer\('apiGetBudgetLines'/);
   assert.match(html, /callServer\('apiSaveBudgetLines'/);
   assert.match(html, /budgetLines: job && job\.budgetLines/);
+  assert.match(html, /contenteditable="plaintext-only"/);
+  assert.match(html, /tablePendingCount\(\)/);
 });
 
 console.log(process.exitCode ? 'Stopped on the first failed check.' : passed + ' checks passed.');

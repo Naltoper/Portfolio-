@@ -461,6 +461,13 @@
   .budget-table td.is-formula { color: var(--purple-text); }
   .budget-table td.is-fixed-type { font-weight: 600; color: var(--brand-blue); }
   .budget-table td.is-fixed-type::before { content: '🔒'; font-size: 10px; margin-right: 5px; opacity: 0.6; }
+  .budget-table td.budget-inline { cursor: text; }
+  .budget-table td.budget-inline:hover { background: var(--brand-blue-soft); }
+  .budget-table td.budget-inline:focus { outline: 2px solid var(--brand-blue); outline-offset: -2px; background: var(--bg-surface); }
+  .budget-table td.budget-inline.is-dirty { background: #FFF8E8; }
+  .budget-table td.budget-inline.is-select { position: relative; cursor: pointer; }
+  .budget-table td.budget-inline.is-select:focus-within { outline: 2px solid var(--brand-blue); outline-offset: -2px; }
+  .budget-inline-select { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; cursor: pointer; border: 0; }
   .budget-table .budget-row-col { width: 1%; color: var(--text-muted); font-family: var(--font-mono); font-size: 11px; }
   .budget-table tr.is-new .budget-row-col { color: var(--brand-green); font-weight: 700; }
   .budget-table.is-compact th, .budget-table.is-compact td { padding: 5px 9px; }
