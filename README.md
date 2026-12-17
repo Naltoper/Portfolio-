@@ -31,7 +31,18 @@ Les colonnes sont reconnues par un rôle (`ID`, `TOPIC_TYPE`, `NAME`, `OWNER_3D`
 npm start
 ```
 
-Ouvre la page servie par cette commande. C’est la vraie interface, branchée sur un classeur d’exemple en mémoire. La page d’accueil a la colonne Topic type. L’adresse `/classic` reprend un classeur sans cette colonne. Rien de tout cela n’écrit dans le Google Sheet Airbus.
+Ouvre la page servie par cette commande. C’est la vraie interface, branchée sur un classeur d’exemple en mémoire. La page d’accueil reprend les colonnes du Sheet Airbus (voir plus bas) avec des topics fictifs. L’adresse `/classic` reprend un ancien classeur sans colonne Topic type. Rien de tout cela n’écrit dans le Google Sheet Airbus.
+
+## Structure du Sheet Airbus
+
+`test/fixtures/airbus-sheet-structure.csv` reprend l’export CSV de l’onglet `S&S Projects Database` :
+
+- lignes 1 à 4 telles quelles : totaux et `CATEGORIES`, catégories, années (`2 026` écrit avec une espace fine insécable), 139 titres de colonnes avec leurs espaces et retours à la ligne ;
+- lignes 5 et suivantes : quatre topics **fictifs** (ES-0001 à ES-0004). Aucune donnée réelle n’est dans ce repo public.
+
+Les totaux de la ligne 1 sont ceux des topics fictifs. Un export CSV ne contient ni fusions, ni listes déroulantes, ni formules : `buildAirbusWorkbook()` dans `test/gas-runtime.mjs` les ajoute. Les fusions suivent les blocs des lignes 2 et 3. Les listes sont posées sur les colonnes à valeurs de liste. Des formules sont posées sur `Project complexity score`, `Project complexity label`, `SCORE /100`, `Score Priority` et sur les totaux. Ces trois éléments sont supposés : à corriger ici si le Sheet diffère.
+
+Quand l’équipe Sheet change les colonnes, remplacer les quatre premières lignes du CSV par le nouvel export, garder des lignes de topics fictives, puis lancer `npm test`.
 
 ## Lancer les tests locaux
 
@@ -40,6 +51,8 @@ npm test
 ```
 
 Le test charge le vrai `Code.gs` dans un substitut des services Apps Script (Spreadsheet, Sheets API, Cache, Properties, Lock, Drive, People, Session). Le classeur local reprend la forme attendue par le code : quatre lignes d’en-tête, colonnes `Project ID S&S`, `Project Name` et `Dpt Owner 3D`, catégories fusionnées, feuilles `_SYS_USERS` et `_SYS_SNAPSHOTS`. Un second classeur place `Topic type` en colonne B et `Topic Name` en colonne C, avec des colonnes leurres (`Project ID internal`, `Forum 2027`, `Funding Level 1 2027`) et une année `2 026` écrite avec un espace insécable.
+
+Une troisième série ouvre le classeur construit sur la structure Airbus : 139 colonnes, rôles trouvés par leur titre, 9 catégories, 56 colonnes budget de 2026 à 2032, listes, formules, mise à jour par un éditeur ESA, conflit, création d’un topic et gel d’un jalon.
 
 Cela couvre l’ouverture, le cache, les droits ADMIN / EDITOR / VIEWER, le mode démo, la création et la mise à jour chirurgicale, le rejet d’un conflit, la conservation des formules, la numérotation `ES-XXXX`, le gel et le verrouillage d’un jalon, la recherche d’annuaire, la création automatique des feuilles système, la résolution de l’onglet par gid, et le refus d’une création sans Topic type.
 

@@ -7,7 +7,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import vm from 'node:vm';
 import { fileURLToPath } from 'node:url';
-import { buildWorkbook, buildShiftedTopicWorkbook, createRuntime, SAMPLE_PROJECTS, validationList } from './gas-runtime.mjs';
+import { buildAirbusWorkbook, buildWorkbook, buildShiftedTopicWorkbook, createRuntime, readAirbusStructure, SAMPLE_PROJECTS, validationList } from './gas-runtime.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const appDir = path.join(root, 'apps-script');
@@ -746,12 +746,12 @@ check('Topic type in column B does not steal Topic Name, and a blank type is ref
     assert.equal(opened.initialTab.missingRoles.includes(role), false);
   }
   assert.equal(opened.initialTab.rows.length, 2);
-  const tiger = opened.initialTab.rows.find(row => row._id === 'ES-0001');
-  assert.equal(tiger.v[byRole('NAME').idx], 'Tiger - GFE dump import functionality');
-  assert.equal(tiger.v[byRole('TOPIC_TYPE').idx], 'Project');
-  assert.equal(Number(tiger.v[actuals.idx]), 15);
-  assert.equal(Number(tiger.v[commitments.idx]), 4);
-  assert.equal(Number(tiger.v[actualsNext.idx]), 99);
+  const first = opened.initialTab.rows.find(row => row._id === 'ES-0001');
+  assert.equal(first.v[byRole('NAME').idx], 'Cockpit lighting retrofit');
+  assert.equal(first.v[byRole('TOPIC_TYPE').idx], 'Project');
+  assert.equal(Number(first.v[actuals.idx]), 15);
+  assert.equal(Number(first.v[commitments.idx]), 4);
+  assert.equal(Number(first.v[actualsNext.idx]), 99);
   assert.equal(opened.initialTab.rows.some(row => row.v[byRole('TOPIC_TYPE').idx] === 'Operational'), true);
 
   const missingType = shifted.app.apiSaveProject({
@@ -801,6 +801,228 @@ check('a new dropdown choice shows up on the next sync without a header change',
   sheetCell(master, 'S&S Projects Database', 6, 8).dv = validationList(['Draft', 'Go', 'Hold', 'Parked']);
   const lowerRow = must(app.apiSyncLiveState(), 'row 6 dropdown sync');
   assert.deepEqual(choiceList(column(lowerRow.liveTab.schema, 'Status').options), ['Draft', 'Go', 'Hold', 'Parked']);
+});
+
+console.log('Airbus sheet structure (test/fixtures/airbus-sheet-structure.csv, fictional topics)');
+
+const airbusCsv = readAirbusStructure();
+const airbus = loadApp(buildAirbusWorkbook());
+let airbusBoot;
+let airbusCols;
+const airbusRole = role => airbusCols.find(col => col.role === role);
+const MAIN = 'S&S Projects Database';
+const plain = value => JSON.parse(JSON.stringify(value));
+
+check('the fixture keeps the four header rows of the Airbus sheet', () => {
+  assert.equal(airbusCsv.headers.length, 139);
+  for (const line of [airbusCsv.totals, airbusCsv.categories, airbusCsv.years]) {
+    assert.equal(line.length, 139);
+  }
+  assert.equal(airbusCsv.totals[95], 'CATEGORIES');
+  assert.equal(airbusCsv.categories[0], 'PROJECT BASICS (G0)');
+  assert.equal(airbusCsv.categories[39], 'BUDGET ');
+  assert.equal(airbusCsv.years[39], '2\u202F026');
+  assert.equal(airbusCsv.headers[0], 'Topic ID S&S');
+  assert.equal(airbusCsv.headers[1], 'Topic type');
+  assert.equal(airbusCsv.headers[2], 'Topic Name');
+  assert.equal(airbusCsv.headers[97], 'Funding\nLevel 1 \u00A0');
+  assert.equal(airbusCsv.headers[138], 'Year Split');
+  assert.deepEqual(airbusCsv.topics.map(row => row[0]), ['ES-0001', 'ES-0002', 'ES-0003', 'ES-0004']);
+  for (const row of airbusCsv.topics) assert.equal(row.length, 139);
+});
+
+check('the Airbus layout opens with every role found by its title', () => {
+  airbusBoot = must(airbus.app.apiBootstrap(), 'airbus bootstrap');
+  const tab = airbusBoot.initialTab;
+  airbusCols = tab.schema;
+  assert.equal(airbusBoot.isLiveSynced, true);
+  assert.equal(airbusCols.length, 139);
+  assert.deepEqual(plain(tab.missingRoles), []);
+  assert.equal(tab.rows.length, 4);
+  const expected = {
+    ID: [0, 'Topic ID S&S'],
+    TOPIC_TYPE: [1, 'Topic type'],
+    NAME: [2, 'Topic Name'],
+    DESC: [3, 'Topic description'],
+    OWNER_3D: [17, 'Dpt Owner 3D'],
+    DPT_OWNER: [18, 'Dpt Owner'],
+    STATUS: [20, 'Internal status ESx'],
+    PM: [21, 'Project Manager'],
+    FOCAL: [22, 'Focal point'],
+    FORUM: [95, 'Forum'],
+    FUNDING_L1: [97, 'Funding Level 1'],
+    FUNDING_L2: [98, 'Funding Level 2'],
+    GROUP: [101, 'Group'],
+    SCORE_VAL: [127, 'SCORE /100'],
+    SCORE_PRIO: [128, 'Score Priority']
+  };
+  for (const [role, [idx, label]] of Object.entries(expected)) {
+    const col = airbusRole(role);
+    assert.ok(col, 'role ' + role);
+    assert.equal(col.idx, idx, role);
+    assert.equal(col.label, label, role);
+  }
+  for (const label of ['Project ID internal', 'Forum 2028', 'Status 2027', 'Status 2028', 'Funding Level 1 2028', 'Funding Level 2 2028', 'Group S&S level', 'Arbitration Level 1']) {
+    assert.equal(column(airbusCols, label).role, null, label);
+  }
+  assert.equal(column(airbusCols, 'Dpt Owner 3D').is3DigitKey, true);
+  assert.equal(airbusCols[0].isPrimaryKey, true);
+  const es1 = tab.rows.find(row => row._id === 'ES-0001');
+  assert.equal(es1.v[2], 'Rotor blade inspection app');
+  assert.equal(es1.v[1], 'Project');
+  assert.equal(es1._3d, 'ESA');
+});
+
+check('the Airbus categories and the seven budget years are read from rows 2 and 3', () => {
+  const tab = airbusBoot.initialTab;
+  assert.deepEqual(plain(tab.categories.map(cat => cat.title)), [
+    'PROJECT BASICS (G0)', 'IDENTIFICATION', 'METHODOLOGY', 'DOCUMENTS', 'BUDGET',
+    'S&S CLASSIFICATION', 'CHANGE MANAGEMENT', 'PROJECT SCORING / RANKING', 'ARBITRATION 2028'
+  ]);
+  const basics = tab.categories[0];
+  assert.deepEqual(plain(basics.subGroups.map(sub => sub.title)), ['BASICS', 'COMPLEXITY EVALUATION']);
+  assert.deepEqual(plain(basics.subGroups[1].colIndices), [4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]);
+  const budget = tab.categories.find(cat => cat.title === 'BUDGET');
+  assert.equal(budget.subGroups.length, 7);
+  budget.subGroups.forEach(sub => assert.equal(sub.colIndices.length, 8));
+
+  const fin = airbusCols.filter(col => col.finYear);
+  assert.equal(fin.length, 56);
+  const metrics = ['OPEX', 'CAPEX_SDP', 'CAPEX_IM', 'SAVINGS', 'REVENUES', 'RC', 'ACTUALS', 'COMMITMENTS'];
+  for (let year = 2026; year <= 2032; year++) {
+    const cols = fin.filter(col => col.finYear === year);
+    assert.deepEqual(plain(cols.map(col => col.finMetric)), metrics, String(year));
+    cols.forEach(col => assert.equal(col.type, 'number'));
+  }
+  assert.equal(column(airbusCols, '2026 OPEX').idx, 39);
+  assert.equal(column(airbusCols, '2032 Commitments').idx, 94);
+  for (const label of ['Forum', 'Funding Level 1', 'Year Split', 'Approximative NRC full need']) {
+    assert.equal(column(airbusCols, label).finYear, null, label);
+  }
+});
+
+check('the Airbus columns get their field types, dropdowns and formula flags', () => {
+  assert.deepEqual(choiceList(column(airbusCols, 'Topic type').options), ['Project', 'Operational']);
+  assert.equal(column(airbusCols, 'Topic type').type, 'select');
+  assert.equal(column(airbusCols, 'Operational impacts expected?').type, 'select');
+  assert.equal(column(airbusCols, 'Forum').type, 'select');
+  assert.equal(column(airbusCols, 'Funding Level 1').type, 'select');
+  assert.equal(column(airbusCols, 'Topic description').type, 'textarea');
+  assert.equal(column(airbusCols, 'Go to G2/G3 Vision / Case for change built with key stakeholders').type, 'textarea');
+  assert.equal(column(airbusCols, 'Project Starting date').type, 'date');
+  assert.equal(column(airbusCols, 'Forecasted Ending date').type, 'date');
+  assert.equal(column(airbusCols, 'Link One Pager').type, 'url');
+  assert.equal(column(airbusCols, 'Topic Name').type, 'text');
+  assert.deepEqual(
+    plain(airbusCols.filter(col => col.isTemplateFormula).map(col => col.label)),
+    ['Project complexity score', 'Project complexity label', 'SCORE /100', 'Score Priority']
+  );
+  const es1 = airbusBoot.initialTab.rows.find(row => row._id === 'ES-0001');
+  assert.equal(es1.v[column(airbusCols, 'Project Starting date').idx], '2026-02-02');
+});
+
+check('an ESA editor updates a budget cell on the Airbus layout and the formulas stay', () => {
+  airbus.state.activeEmail = 'editor.esa@airbus.com';
+  try {
+    const name = airbusRole('NAME');
+    const opex = column(airbusCols, '2027 OPEX');
+    const row = airbusBoot.initialTab.rows.find(item => item._id === 'ES-0003');
+    const saved = must(airbus.app.apiSaveProject({
+      mode: 'UPDATE',
+      projectId: 'ES-0003',
+      rowHint: row._row,
+      expectedHeaderSig: airbusBoot.initialTab.headerSig,
+      baseValuesByKey: { [name.key]: row.v[name.idx], [opex.key]: row.v[opex.idx] },
+      valuesByKey: { [name.key]: 'Hangar planning tool support', [opex.key]: '1 200,5' }
+    }), 'airbus update');
+    assert.equal(saved.projectRow.v[name.idx], 'Hangar planning tool support');
+    assert.equal(saved.projectRow.v[opex.idx], 1200.5);
+    assert.equal(sheetCell(airbus.master, MAIN, row._row, 3).v, 'Hangar planning tool support');
+    assert.equal(sheetCell(airbus.master, MAIN, row._row, opex.idx + 1).v, 1200.5);
+    assert.equal(sheetCell(airbus.master, MAIN, row._row, 16).f, '=COUNTIF(E' + row._row + ':N' + row._row + ',"Yes")');
+    assert.match(sheetCell(airbus.master, MAIN, row._row, 128).f, /^=ROUND\(/);
+
+    const other = airbus.app.apiSaveProject({
+      mode: 'UPDATE',
+      projectId: 'ES-0002',
+      expectedHeaderSig: airbusBoot.initialTab.headerSig,
+      valuesByKey: { [name.key]: 'Not mine' }
+    });
+    assert.equal(other.ok, false);
+    assert.match(other.error, /outside your current scope/);
+    assert.equal(sheetCell(airbus.master, MAIN, 6, 3).v, 'Spare parts forecast dashboard');
+  } finally {
+    airbus.state.activeEmail = 'admin.deploy@airbus.com';
+  }
+});
+
+check('a stale edit on the Airbus layout is rejected', () => {
+  const name = airbusRole('NAME');
+  const denied = airbus.app.apiSaveProject({
+    mode: 'UPDATE',
+    projectId: 'ES-0003',
+    expectedHeaderSig: airbusBoot.initialTab.headerSig,
+    baseValuesByKey: { [name.key]: 'Hangar planning tool upkeep' },
+    valuesByKey: { [name.key]: 'Somebody else' }
+  });
+  assert.equal(denied.ok, false);
+  assert.match(denied.error, /Conflict detected/);
+  assert.equal(sheetCell(airbus.master, MAIN, 7, 3).v, 'Hangar planning tool support');
+});
+
+check('a topic created on the Airbus layout lands in the right columns', () => {
+  const sig = airbusBoot.initialTab.headerSig;
+  const missingType = airbus.app.apiSaveProject({
+    mode: 'CREATE',
+    expectedHeaderSig: sig,
+    valuesByKey: { [airbusRole('NAME').key]: 'No type', [airbusRole('OWNER_3D').key]: 'ESA' }
+  });
+  assert.equal(missingType.ok, false);
+  assert.match(missingType.error, /Topic type/);
+
+  const created = must(airbus.app.apiSaveProject({
+    mode: 'CREATE',
+    expectedHeaderSig: sig,
+    valuesByKey: {
+      [airbusRole('TOPIC_TYPE').key]: 'Operational',
+      [airbusRole('NAME').key]: 'Test bench calibration',
+      [airbusRole('OWNER_3D').key]: 'EST',
+      [airbusRole('FORUM').key]: 'Forum Beta',
+      [column(airbusCols, '2026 OPEX').key]: '75'
+    }
+  }), 'airbus create');
+  assert.equal(created.projectRow._id, 'ES-0005');
+  const r = created.projectRow._row;
+  assert.equal(r, 9);
+  assert.equal(sheetCell(airbus.master, MAIN, r, 1).v, 'ES-0005');
+  assert.equal(sheetCell(airbus.master, MAIN, r, 2).v, 'Operational');
+  assert.equal(sheetCell(airbus.master, MAIN, r, 3).v, 'Test bench calibration');
+  assert.equal(sheetCell(airbus.master, MAIN, r, 18).v, 'EST');
+  assert.equal(sheetCell(airbus.master, MAIN, r, 96).v, 'Forum Beta');
+  assert.equal(sheetCell(airbus.master, MAIN, r, 40).v, 75);
+  assert.equal(sheetCell(airbus.master, MAIN, r, 16).f, '=COUNTIF(E9:N9,"Yes")');
+  assert.equal(sheetCell(airbus.master, MAIN, r, 129).f, '=IF(DX9>=70,"1 Absolute Priority",IF(DX9>=40,"2 High","3 Medium Priority"))');
+  assert.equal(sheetCell(airbus.master, '_SYS_SNAPSHOTS', 2, 11).v, 5);
+});
+
+check('a frozen milestone of the Airbus layout reads back with the same columns', () => {
+  const frozen = must(airbus.app.apiAdminMilestoneAction({ milestoneId: 'OP', action: 'FREEZE' }), 'airbus freeze');
+  assert.equal(frozen.milestones.find(item => item.id === 'OP').status, 'UNLOCKED');
+  const tab = must(airbus.app.apiGetTabData('OP'), 'airbus snapshot');
+  assert.equal(tab.isReadOnlyTab, true);
+  assert.equal(tab.schema.length, 139);
+  assert.equal(tab.schema.find(col => col.role === 'NAME').idx, 2);
+  assert.equal(tab.schema.find(col => col.role === 'TOPIC_TYPE').idx, 1);
+  assert.equal(tab.schema.filter(col => col.finYear).length, 56);
+  assert.equal(tab.rows.length, 5);
+  assert.ok(tab.rows.some(row => row._id === 'ES-0005'));
+});
+
+check('the live sync on the Airbus layout returns the edited and created topics', () => {
+  const live = must(airbus.app.apiSyncLiveState({ forceSchema: true }), 'airbus sync');
+  assert.equal(live.liveTab.rows.length, 5);
+  assert.ok(live.liveTab.rows.some(row => row.v[2] === 'Hangar planning tool support'));
+  assert.ok(live.liveTab.rows.some(row => row._id === 'ES-0005' && row.v[1] === 'Operational'));
 });
 
 console.log(process.exitCode ? 'Stopped on the first failed check.' : passed + ' checks passed.');
