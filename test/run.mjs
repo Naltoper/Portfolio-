@@ -7,7 +7,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import vm from 'node:vm';
 import { fileURLToPath } from 'node:url';
-import { buildAirbusWorkbook, buildWorkbook, readAirbusBudgetTab, buildShiftedTopicWorkbook, createRuntime, readAirbusStructure, SAMPLE_PROJECTS, validationList } from './gas-runtime.mjs';
+import { BUDGET_LINE_TYPES, buildAirbusWorkbook, buildWorkbook, readAirbusBudgetTab, buildShiftedTopicWorkbook, createRuntime, readAirbusStructure, SAMPLE_PROJECTS, validationList } from './gas-runtime.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const appDir = path.join(root, 'apps-script');
@@ -78,7 +78,9 @@ this.__app = {
   apiAdminMilestoneAction: apiAdminMilestoneAction,
   apiAdminUsersAction: apiAdminUsersAction,
   apiSetCategoryAccess: apiSetCategoryAccess,
-  apiSearchPeople: apiSearchPeople
+  apiSearchPeople: apiSearchPeople,
+  apiGetBudgetLines: apiGetBudgetLines,
+  apiSaveBudgetLines: apiSaveBudgetLines
 };
 `, context, { filename: 'Code.gs' });
   return { app: runtime.sandbox.__app, state: runtime.state, master: runtime.master, sandbox: runtime.sandbox };
@@ -197,8 +199,8 @@ check('Styles.html is a single stylesheet with balanced braces', () => {
   assert.ok(css.includes('--brand-green'));
   assert.equal((css.match(/\{/g) || []).length, (css.match(/\}/g) || []).length);
   assert.ok(css.trim().endsWith('</style>'));
-  assert.match(css, /left:\s*176px/);
-  assert.match(css, /width:\s*104px/);
+  assert.match(css, /left:\s*196px/);
+  assert.match(css, /width:\s*124px/);
   assert.match(css, /width:\s*72px/);
   assert.match(css, /\.fields-grid\.is-year-line/);
   assert.match(css, /\.m-tab\.is-locked\.is-admin-locked \{ cursor: pointer/);
@@ -1200,6 +1202,212 @@ check('topic edits and freezing keep the BUDGET lines; creating ES-0005 appended
   assert.deepEqual(budgetCells(copy), budgetAfterCreate());
   const masterBudget = airbus.master.sheets.find(item => item.name === 'BUDGET');
   assert.ok(masterBudget.cells[4][8].dv, 'the master BUDGET tab keeps its dropdowns');
+});
+
+console.log('Large sheets and the BUDGET tab');
+
+check('2,105 topics load as 10, then windows of 1,000 rows, then open warm in one call', () => {
+  const projects = [];
+  for (let i = 1; i <= 2105; i++) {
+    projects.push(['ES-' + String(i).padStart(4, '0'), 'Topic ' + i, 'ESA', 'ESA', 'Desc ' + i, '2026-01-15', false, 'Draft', i]);
+  }
+  const big = loadApp(buildWorkbook({ withSystemSheets: true, projects }));
+  const first = must(big.app.apiBootstrap(), 'big boot');
+  assert.equal(first.initialTab.rows.length, 10);
+  assert.equal(first.initialTab.rowsComplete, false);
+  let next = first.initialTab.nextSheetRow;
+  const sizes = [];
+  let done = false;
+  while (!done) {
+    const page = must(big.app.apiLoadMoreRows({
+      startRow: next,
+      lastSheetRow: first.initialTab.lastSheetRow,
+      headerSig: first.initialTab.headerSig
+    }), 'window at ' + next);
+    sizes.push(page.rows.length);
+    next = page.nextSheetRow;
+    done = page.rowsComplete;
+  }
+  assert.deepEqual(sizes, [1000, 1000, 95]);
+  const warm = must(big.app.apiBootstrap(), 'big warm');
+  assert.equal(warm.initialTab._fromCache, true);
+  assert.equal(warm.initialTab.rowsComplete, true);
+  assert.equal(warm.initialTab.rows.length, 2105);
+  assert.equal(warm.initialTab.rows[2104]._id, 'ES-2105');
+});
+
+const budgetBook = loadApp(buildAirbusWorkbook());
+const budgetRead = () => must(budgetBook.app.apiGetBudgetLines({ force: true }), 'budget read');
+const budgetRowsOf = (data, id) => data.lines.filter(line => line.id === id);
+
+check('the BUDGET tab reads with its sub-categories, dropdowns and lines per topic', () => {
+  const data = budgetRead();
+  assert.equal(data.available, true);
+  assert.equal(data.sheetName, 'BUDGET');
+  assert.equal(data.idCol, 0);
+  assert.equal(data.typeCol, -1);
+  assert.equal(data.columns.length, 12);
+  assert.equal(data.columns[1].label, '2026');
+  assert.equal(data.columns[1].catL2, 'Budget');
+  assert.equal(data.columns[1].type, 'number');
+  assert.equal(data.columns[8].catL2, 'Funding');
+  assert.equal(data.columns[8].type, 'select');
+  assert.deepEqual(plain(data.columns[8].options), ['Forum Alpha', 'Forum Beta', 'Forum Gamma']);
+  assert.equal(data.lines.length, 5);
+  assert.equal(budgetRowsOf(data, 'ES-0001').length, 2);
+  const cached = must(budgetBook.app.apiGetBudgetLines({}), 'budget cached');
+  assert.equal(cached._fromCache, true);
+  assert.equal(cached.lines.length, 5);
+});
+
+check('saving BUDGET lines updates the changed cells, appends new lines and refreshes the cache', () => {
+  const data = budgetRead();
+  const line = budgetRowsOf(data, 'ES-0002')[0];
+  const before = line.v[1];
+  const saved = must(budgetBook.app.apiSaveBudgetLines({
+    projectId: 'ES-0002',
+    headerSig: data.headerSig,
+    lines: [
+      { row: line._row, base: { 1: before }, values: { 1: '75' } },
+      { row: 0, values: { 2: '12', 8: 'Forum Beta' } }
+    ]
+  }), 'budget save');
+  assert.equal(saved.changedRows, 1);
+  assert.equal(saved.addedRows, 1);
+  assert.equal(sheetCell(budgetBook.master, 'BUDGET', line._row, 2).v, 75);
+  const added = saved.lines.find(item => item._row !== line._row);
+  assert.equal(added._row, 10);
+  assert.equal(sheetCell(budgetBook.master, 'BUDGET', 10, 1).v, 'ES-0002');
+  assert.equal(sheetCell(budgetBook.master, 'BUDGET', 10, 3).v, 12);
+  assert.equal(sheetCell(budgetBook.master, 'BUDGET', 10, 9).v, 'Forum Beta');
+  const cached = must(budgetBook.app.apiGetBudgetLines({}), 'budget after save');
+  assert.equal(cached._fromCache, true);
+  assert.equal(budgetRowsOf(cached, 'ES-0002').length, 2);
+});
+
+check('a BUDGET save is refused on a stale value, a wrong row, a foreign scope or a view-only category', () => {
+  const data = budgetRead();
+  const line = budgetRowsOf(data, 'ES-0002')[0];
+  const stale = budgetBook.app.apiSaveBudgetLines({
+    projectId: 'ES-0002', headerSig: data.headerSig,
+    lines: [{ row: line._row, base: { 1: '1' }, values: { 1: '2' } }]
+  });
+  assert.equal(stale.ok, false);
+  assert.match(stale.error, /Conflict/);
+  const other = budgetRowsOf(data, 'ES-0001')[0];
+  const wrongRow = budgetBook.app.apiSaveBudgetLines({
+    projectId: 'ES-0002', headerSig: data.headerSig,
+    lines: [{ row: other._row, values: { 1: '2' } }]
+  });
+  assert.equal(wrongRow.ok, false);
+  assert.match(wrongRow.error, /no longer belongs/);
+  const columns = budgetBook.app.apiSaveBudgetLines({ projectId: 'ES-0002', headerSig: 'B-old', lines: [] });
+  assert.equal(columns.ok, false);
+  assert.match(columns.error, /columns were modified/);
+
+  must(budgetBook.app.apiSetDemoScope({ active: true, role: 'EDITOR', allowed3Digits: ['ESA'] }), 'budget demo editor');
+  const foreign = budgetBook.app.apiSaveBudgetLines({
+    projectId: 'ES-0002', headerSig: data.headerSig,
+    lines: [{ row: line._row, values: { 1: '3' } }]
+  });
+  assert.equal(foreign.ok, false);
+  assert.match(foreign.error, /outside your current scope/);
+  const own = budgetRowsOf(data, 'ES-0001')[0];
+  must(budgetBook.app.apiSaveBudgetLines({
+    projectId: 'ES-0001', headerSig: data.headerSig,
+    lines: [{ row: own._row, values: { 11: 'WBS-K-0009' } }]
+  }), 'editor saves own topic');
+  assert.equal(sheetCell(budgetBook.master, 'BUDGET', own._row, 12).v, 'WBS-K-0009');
+  must(budgetBook.app.apiSetDemoScope({ role: 'RESET' }), 'budget demo reset');
+
+  must(budgetBook.app.apiSetCategoryAccess({ access: { BUDGET: 'VIEW' } }), 'budget view only');
+  const locked = budgetBook.app.apiSaveBudgetLines({
+    projectId: 'ES-0002', headerSig: data.headerSig,
+    lines: [{ row: line._row, values: { 1: '4' } }]
+  });
+  assert.equal(locked.ok, false);
+  must(budgetBook.app.apiSetCategoryAccess({ access: { BUDGET: 'EDIT' } }), 'budget editable');
+  assert.equal(sheetCell(budgetBook.master, 'BUDGET', line._row, 2).v, 75);
+});
+
+check('a new topic gets one BUDGET line per line type when the tab has a type dropdown', () => {
+  const typed = loadApp(buildAirbusWorkbook({ budgetTypeColumn: true }));
+  const data = must(typed.app.apiGetBudgetLines({ force: true }), 'typed read');
+  assert.equal(data.typeCol, 1);
+  assert.equal(data.columns[1].role, 'LINE_TYPE');
+  assert.deepEqual(plain(data.columns[1].options), BUDGET_LINE_TYPES);
+  const boot = must(typed.app.apiBootstrap(), 'typed boot');
+  const cols = boot.initialTab.schema;
+  const created = must(typed.app.apiSaveProject({
+    mode: 'CREATE',
+    expectedHeaderSig: boot.initialTab.headerSig,
+    valuesByKey: {
+      [cols.find(col => col.role === 'TOPIC_TYPE').key]: 'Operational',
+      [cols.find(col => col.role === 'NAME').key]: 'Typed budget topic',
+      [cols.find(col => col.role === 'OWNER_3D').key]: 'ESA'
+    }
+  }), 'typed create');
+  assert.equal(created.projectRow._id, 'ES-0005');
+  assert.equal(created.budget.lines.length, BUDGET_LINE_TYPES.length);
+  assert.deepEqual(plain(created.budget.lines.map(line => line.v[1])), BUDGET_LINE_TYPES);
+  BUDGET_LINE_TYPES.forEach((type, i) => {
+    assert.equal(sheetCell(typed.master, 'BUDGET', 10 + i, 1).v, 'ES-0005');
+    assert.equal(sheetCell(typed.master, 'BUDGET', 10 + i, 2).v, type);
+  });
+  const lines = must(typed.app.apiGetBudgetLines({}), 'typed cache');
+  assert.equal(lines.lines.filter(line => line.id === 'ES-0005').length, BUDGET_LINE_TYPES.length);
+});
+
+check('a topic created from the form writes the BUDGET lines it was given', () => {
+  const book = loadApp(buildAirbusWorkbook({ budgetTypeColumn: true }));
+  const boot = must(book.app.apiBootstrap(), 'form boot');
+  const cols = boot.initialTab.schema;
+  const created = must(book.app.apiSaveProject({
+    mode: 'CREATE',
+    expectedHeaderSig: boot.initialTab.headerSig,
+    valuesByKey: {
+      [cols.find(col => col.role === 'TOPIC_TYPE').key]: 'Operational',
+      [cols.find(col => col.role === 'NAME').key]: 'Form budget topic',
+      [cols.find(col => col.role === 'OWNER_3D').key]: 'ESA'
+    },
+    budgetLines: [{ values: { 1: 'RC', 2: '30' } }, { values: { 1: 'Savings' } }, { values: {} }]
+  }), 'form create');
+  assert.equal(created.budget.addedRows, 3);
+  assert.equal(sheetCell(book.master, 'BUDGET', 10, 2).v, 'RC');
+  assert.equal(sheetCell(book.master, 'BUDGET', 10, 3).v, 30);
+  assert.equal(sheetCell(book.master, 'BUDGET', 11, 2).v, 'Savings');
+  assert.equal(sheetCell(book.master, 'BUDGET', 12, 1).v, 'ES-0005');
+  assert.equal(sheetCell(book.master, 'BUDGET', 12, 2).v, '');
+});
+
+check('new BUDGET lines take the formulas, formats and dropdowns of the last line', () => {
+  const book = buildAirbusWorkbook();
+  const sheet = book.sheets.find(item => item.name === 'BUDGET');
+  sheet.cells[8][7] = { v: 0, f: '=B9+C9', dv: null };
+  const app = loadApp(book);
+  const data = must(app.app.apiGetBudgetLines({ force: true }), 'formula read');
+  assert.deepEqual(plain(data.lines.find(line => line._row === 9).f), [7]);
+  const saved = must(app.app.apiSaveBudgetLines({
+    projectId: 'ES-0003', headerSig: data.headerSig,
+    lines: [{ row: 0, values: { 1: '5', 7: '99' } }, { row: 0, values: { 8: 'Forum Alpha' } }]
+  }), 'formula lines');
+  assert.equal(saved.addedRows, 2);
+  assert.equal(sheetCell(app.master, 'BUDGET', 10, 8).f, '=B10+C10');
+  assert.equal(sheetCell(app.master, 'BUDGET', 11, 8).f, '=B11+C11');
+  assert.equal(sheetCell(app.master, 'BUDGET', 11, 9).v, 'Forum Alpha');
+  assert.ok(sheetCell(app.master, 'BUDGET', 11, 9).dv, 'the dropdown is copied');
+  assert.equal(sheetCell(app.master, 'BUDGET', 10, 1).v, 'ES-0003');
+  assert.equal(sheetCell(app.master, 'BUDGET', 11, 1).v, 'ES-0003');
+});
+
+check('the page unfolds BUDGET lines in the table and edits them in the topic view', () => {
+  const html = fs.readFileSync(path.join(appDir, 'Index.html'), 'utf8');
+  for (const name of ['toggleBudgetRow', 'placeBudgetSubrows', 'initModalBudget', 'addModalBudgetLine', 'persistBudgetWrite']) {
+    assert.match(html, new RegExp('function ' + name + '\\('));
+  }
+  assert.match(html, /callServer\('apiGetBudgetLines'/);
+  assert.match(html, /callServer\('apiSaveBudgetLines'/);
+  assert.match(html, /budgetLines: job && job\.budgetLines/);
 });
 
 console.log(process.exitCode ? 'Stopped on the first failed check.' : passed + ' checks passed.');
