@@ -253,12 +253,17 @@ export function createRuntime(files, options = {}) {
         }
         return found;
       },
+      // Like Apps Script, a destination that is a multiple of the source repeats it.
       copyTo(dest, type) {
-        const dRow = dest.row - row;
-        const dCol = dest.col - col;
-        for (let r = 0; r < numRows; r++) {
-          for (let c = 0; c < numCols; c++) {
-            const src = readCell(sheet, row + r, col + c) || emptyCell();
+        const outRows = dest.numRows > numRows && dest.numRows % numRows === 0 ? dest.numRows : numRows;
+        const outCols = dest.numCols > numCols && dest.numCols % numCols === 0 ? dest.numCols : numCols;
+        for (let r = 0; r < outRows; r++) {
+          for (let c = 0; c < outCols; c++) {
+            const sr = row + (r % numRows);
+            const sc = col + (c % numCols);
+            const dRow = dest.row + r - sr;
+            const dCol = dest.col + c - sc;
+            const src = readCell(sheet, sr, sc) || emptyCell();
             const dst = ensureCell(dest.sheet, dest.row + r, dest.col + c);
             if (type === 'PASTE_FORMULA') {
               if (src.f) {
@@ -1132,8 +1137,18 @@ export function readAirbusBudgetTab() {
   };
 }
 
-function buildAirbusBudgetSheet(workbook) {
+// Line types of the fictional "Budget type" column (the Airbus tab has none yet).
+export const BUDGET_LINE_TYPES = ['NRC OPEX', 'NRC CAPEX', 'RC', 'Savings', 'Revenues'];
+
+function buildAirbusBudgetSheet(workbook, withTypeColumn) {
   const tab = readAirbusBudgetTab();
+  if (withTypeColumn) {
+    tab.top.splice(1, 0, '');
+    tab.title.splice(1, 0, '');
+    tab.groups.splice(1, 0, 'Line');
+    tab.headers.splice(1, 0, 'Budget type');
+    tab.lines.forEach((line, i) => line.splice(1, 0, BUDGET_LINE_TYPES[i % BUDGET_LINE_TYPES.length]));
+  }
   const sheet = {
     workbook,
     name: 'BUDGET',
@@ -1145,14 +1160,17 @@ function buildAirbusBudgetSheet(workbook) {
   };
   [tab.top, tab.title, tab.groups, tab.headers].forEach((line, i) => putPlainRow(sheet, i + 1, line.slice()));
   const labels = tab.headers.map(cleanHeader);
-  const rules = labels.map(label => (AIRBUS_LISTS[label] ? validationList(AIRBUS_LISTS[label]) : null));
+  const rules = labels.map(label => {
+    if (label === 'Budget type') return validationList(BUDGET_LINE_TYPES);
+    return AIRBUS_LISTS[label] ? validationList(AIRBUS_LISTS[label]) : null;
+  });
   tab.lines.forEach((values, index) => {
     sheet.cells[4 + index] = values.map((text, c) => ({ v: airbusCellValue(text), f: '', dv: rules[c] }));
   });
   return sheet;
 }
 
-export function buildAirbusWorkbook({ withSystemSheets = true, topics, withBudgetTab = true } = {}) {
+export function buildAirbusWorkbook({ withSystemSheets = true, topics, withBudgetTab = true, budgetTypeColumn = false } = {}) {
   const structure = readAirbusStructure();
   const width = structure.headers.length;
   const workbook = {
@@ -1205,7 +1223,7 @@ export function buildAirbusWorkbook({ withSystemSheets = true, topics, withBudge
     main.cells[4] = labels.map((_label, c) => ({ v: '', f: '', dv: rules[c] }));
   }
   workbook.sheets.push(main);
-  if (withBudgetTab) workbook.sheets.push(buildAirbusBudgetSheet(workbook));
+  if (withBudgetTab) workbook.sheets.push(buildAirbusBudgetSheet(workbook, budgetTypeColumn));
 
   if (withSystemSheets) {
     const seq = dataRows.reduce((max, row) => {

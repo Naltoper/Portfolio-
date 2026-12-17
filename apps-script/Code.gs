@@ -3497,17 +3497,24 @@ const BudgetModule = (() => {
         });
         block.push(out);
       });
-      sheet.getRange(startRow, 1, block.length, lastCol).setValues(block);
+      const dest = sheet.getRange(startRow, 1, block.length, lastCol);
+      dest.setValues(block);
       if (refRow) {
+        // One call per kind: a one-row source is repeated over the new block.
         const ref = sheet.getRange(refRow, 1, 1, lastCol);
-        for (let i = 0; i < block.length; i++) {
-          const dest = sheet.getRange(startRow + i, 1, 1, lastCol);
-          ref.copyTo(dest, SpreadsheetApp.CopyPasteType.PASTE_FORMAT, false);
-          ref.copyTo(dest, SpreadsheetApp.CopyPasteType.PASTE_DATA_VALIDATION, false);
-          for (let c = 0; c < lastCol; c++) {
-            if (c === idCol || !refFormulas[c] || String(refFormulas[c]).charAt(0) !== '=') continue;
-            sheet.getRange(refRow, c + 1).copyTo(sheet.getRange(startRow + i, c + 1), SpreadsheetApp.CopyPasteType.PASTE_FORMULA, false);
-          }
+        ref.copyTo(dest, SpreadsheetApp.CopyPasteType.PASTE_FORMAT, false);
+        ref.copyTo(dest, SpreadsheetApp.CopyPasteType.PASTE_DATA_VALIDATION, false);
+        let c = 0;
+        while (c < lastCol) {
+          const isFormula = col => col !== idCol && refFormulas[col] && String(refFormulas[col]).charAt(0) === '=';
+          if (!isFormula(c)) { c++; continue; }
+          let end = c;
+          while (end + 1 < lastCol && isFormula(end + 1)) end++;
+          sheet.getRange(refRow, c + 1, 1, end - c + 1).copyTo(
+            sheet.getRange(startRow, c + 1, block.length, end - c + 1),
+            SpreadsheetApp.CopyPasteType.PASTE_FORMULA, false
+          );
+          c = end + 1;
         }
       }
     }

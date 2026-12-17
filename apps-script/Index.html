@@ -408,6 +408,8 @@
     const STATE = {
       tabPrefetch: {},
       prefetchTimer: 0,
+      budget: { status: 'idle', data: null, byId: new Map(), error: '', seq: 0, writeGen: 0, fresh: false, promise: null },
+      budgetOpen: new Set(),
       user: null,
       realUser: null,
       demoOverride: null,
@@ -461,6 +463,14 @@
       else if (document.getElementById('adminOverlay').classList.contains('is-open')) closeAdminModal();
       else if (STATE.modal.isOpen) closeProjectOverlay();
     });
+    (function bindModalBudgetEdit() {
+      const content = document.getElementById('pmContent');
+      if (content && !content.dataset.budgetBound) {
+        content.dataset.budgetBound = '1';
+        content.addEventListener('input', onModalBudgetInput);
+        content.addEventListener('change', onModalBudgetInput);
+      }
+    })();
     (function bindLiveGridEdit() {
       const body = document.getElementById('tableBody');
       if (body && !body.dataset.gridBound) {
@@ -516,6 +526,7 @@
         renderMilestoneTabs();
         activateTabPayload(boot.initialTab, true);
         document.getElementById('bootLoader').style.display = 'none';
+        loadBudget(false);
 
         if (STATE.rowsLoading) loadRemainingRows();
         else if (!STATE.isLiveSynced) runInitialLiveSync();
@@ -1005,6 +1016,7 @@
 
     async function runBackgroundPrefetch() {
       STATE.prefetchTimer = 0;
+      refreshBudgetIfStale();
       const list = (STATE.milestones || []).filter(m => !m.isLive && m.status === 'UNLOCKED' && m.fileId);
       for (let i = 0; i < list.length; i++) {
         const id = list[i].id;
@@ -1060,6 +1072,7 @@
       // screen, show the orange bar, and finish the sheet read behind it.
       const payload = STATE.tabCache['PROJECTS'];
       const stillPaging = Boolean(payload && payload.rowsComplete === false);
+      STATE.budget.fresh = false;
       STATE.rowsLoading = stillPaging;
       STATE.isLiveSynced = false;
       STATE.isSyncingLive = true;
@@ -1678,6 +1691,7 @@
       for (let i = 0; i < items.length; i++) {
         if (tbody && items[i]._tr) tbody.appendChild(items[i]._tr);
       }
+      placeBudgetSubrows();
       if (scroller) {
         withGridScrollHold(function () {
           scroller.scrollTop = top;
@@ -1839,6 +1853,7 @@
         enriched[i]._totalEl = trs[i] ? trs[i].querySelector('[data-total-cell]') : null;
         enriched[i]._totalHtml = totalCellHtml(enriched[i]);
       }
+      placeBudgetSubrows();
       if (STATE.gridEdit) syncGridEditWindow();
       else {
         stopGridEditWindow();
@@ -2238,8 +2253,11 @@
     }
 
     function renderGridIdCell(row, index, rowEditable) {
-      if (!rowEditable) return '<span class="id-badge">' + escHtml(row._id) + '</span>';
-      return '<button type="button" class="id-badge id-open" title="Open the full topic" onclick="event.stopPropagation(); openProjectRowModal(' + index + ')">' + escHtml(row._id) + '</button>';
+      const toggle = budgetToggleHtml(row);
+      const badge = rowEditable
+        ? '<button type="button" class="id-badge id-open" title="Open the full topic" onclick="event.stopPropagation(); openProjectRowModal(' + index + ')">' + escHtml(row._id) + '</button>'
+        : '<span class="id-badge">' + escHtml(row._id) + '</span>';
+      return toggle ? '<span class="id-cell">' + toggle + badge + '</span>' : badge;
     }
 
     function renderGridNameCell(schema, cm, row, values, nameStr, subParts, dupBtnHtml, rowEditable, payload, rows, gridR, slot) {
@@ -2731,6 +2749,7 @@
         if (at >= 0) STATE.gridLiveItems.splice(at, 1);
       }
       if (tr) tr.remove();
+      placeBudgetSubrows();
       refreshGridRowDomIndexes();
       indexGridCells();
     }
@@ -3272,6 +3291,8 @@
         document.getElementById('pmFieldSearch').value = '';
       }
 
+      initModalBudget();
+      if (STATE.modal.selectedCatId === BUDGET_SEC_ID && !STATE.modal.budget) STATE.modal.selectedCatId = 'ALL';
       const activeCatId = STATE.modal.selectedCatId || 'ALL';
       const idBadge = document.getElementById('pmIdBadge');
       const titleEl = document.getElementById('pmTitle');
@@ -3351,7 +3372,7 @@
           '</button>'
         );
       }).join('');
-      catListEl.innerHTML = allBtn + catBtns;
+      catListEl.innerHTML = allBtn + catBtns + modalBudgetSidebarHtml(activeCatId);
 
       const contentEl = document.getElementById('pmContent');
       contentEl.innerHTML = categories.map(cat => {
@@ -3379,7 +3400,7 @@
             subBlocksHtml +
           '</section>'
         );
-      }).join('');
+      }).join('') + modalBudgetSectionHtml();
 
       populateModalFieldValues(schema, projectRow, mode);
       applyModalFilterView();
@@ -3534,10 +3555,7 @@
           const curDomVal = col.type === 'checkbox' ? el.checked : el.value;
           if (curDomVal !== initialDomVal) STATE.modal.dirtyKeys.add(col.key);
           else STATE.modal.dirtyKeys.delete(col.key);
-
-          STATE.modal.isDirty = mode === 'CREATE'
-            ? (Boolean(sourceRow) || STATE.modal.dirtyKeys.size > 0)
-            : (STATE.modal.dirtyKeys.size > 0);
+          recomputeModalDirty();
         };
         el.addEventListener('input', onFieldMutate);
         el.addEventListener('change', onFieldMutate);
@@ -3562,6 +3580,11 @@
         const secCatId = sec.getAttribute('data-sec-cat');
         if (!q && selectedCat !== 'ALL' && secCatId !== selectedCat) {
           sec.style.display = 'none';
+          return;
+        }
+        if (sec.hasAttribute('data-budget-sec')) {
+          const hay = sec.getAttribute('data-field-search') || '';
+          sec.style.display = (!q || hay.indexOf(q) !== -1) ? 'block' : 'none';
           return;
         }
 
@@ -3592,6 +3615,7 @@
       STATE.modal.isOpen = false;
       STATE.modal.isDirty = false;
       STATE.modal.dirtyKeys = new Set();
+      STATE.modal.budget = null;
       document.getElementById('projectOverlay').classList.remove('is-open');
     }
 
@@ -3607,6 +3631,9 @@
       const { mode, projectRow } = STATE.modal;
       const valuesByKey = {};
       const baseValuesByKey = {};
+      const budgetLines = collectModalBudgetLines();
+      const budgetSig = STATE.modal.budget ? STATE.modal.budget.headerSig : '';
+      const hasBudgetWrite = mode !== 'CREATE' && Boolean(budgetLines && budgetLines.length) && budgetReady();
 
       if (mode === 'CREATE') {
         for (let i = 0; i < schema.length; i++) {
@@ -3655,7 +3682,7 @@
         }
       } else {
         // UPDATE mode: transmit strictly the fields touched by the user + their baseline values
-        if (!STATE.modal.dirtyKeys || STATE.modal.dirtyKeys.size === 0) {
+        if ((!STATE.modal.dirtyKeys || STATE.modal.dirtyKeys.size === 0) && !hasBudgetWrite) {
           closeProjectOverlay(true);
           showToast('No changes modified.', 'info');
           return;
@@ -3684,23 +3711,36 @@
         }
       }
 
-      const localRow = applyOptimisticProjectWrite(payload, schema, mode, projectRow, valuesByKey);
-      const snapshot = localRow._optimisticSnapshot || null;
+      const hasFieldWrite = mode === 'CREATE' || Boolean(STATE.modal.dirtyKeys && STATE.modal.dirtyKeys.size > 0);
+      const headerSig = STATE.modal.openedHeaderSig || payload.headerSig || '';
+      const topicId = projectRow ? projectRow._id : '';
+      let localRow = null;
+      let snapshot = null;
+      if (hasFieldWrite) {
+        localRow = applyOptimisticProjectWrite(payload, schema, mode, projectRow, valuesByKey);
+        snapshot = localRow._optimisticSnapshot || null;
+      }
       STATE.modal.isDirty = false;
       STATE.modal.dirtyKeys = new Set();
       closeProjectOverlay(true);
-      if (STATE.activeTabId === 'PROJECTS') {
-        populateFilterSelects(payload, false);
-        applyFiltersAndRender();
+      if (hasFieldWrite) {
+        if (STATE.activeTabId === 'PROJECTS') {
+          populateFilterSelects(payload, false);
+          applyFiltersAndRender();
+        }
+        const job = {
+          rowId: localRow._id,
+          baseValuesByKey: mode === 'UPDATE' ? baseValuesByKey : null,
+          budgetLines: mode === 'CREATE' && budgetLines && budgetLines.length ? budgetLines : null
+        };
+        if (!STATE.sheetJobs) STATE.sheetJobs = [];
+        STATE.sheetJobs.push(job);
+        enqueueSheetWrite(() => persistProjectWrite(payload, schema, mode, localRow, snapshot, valuesByKey, baseValuesByKey, headerSig, job));
       }
-      const headerSig = STATE.modal.openedHeaderSig || payload.headerSig || '';
-      const job = {
-        rowId: localRow._id,
-        baseValuesByKey: mode === 'UPDATE' ? baseValuesByKey : null
-      };
-      if (!STATE.sheetJobs) STATE.sheetJobs = [];
-      STATE.sheetJobs.push(job);
-      enqueueSheetWrite(() => persistProjectWrite(payload, schema, mode, localRow, snapshot, valuesByKey, baseValuesByKey, headerSig, job));
+      if (hasBudgetWrite) {
+        const before = applyOptimisticBudget(topicId, budgetLines);
+        enqueueSheetWrite(() => persistBudgetWrite(topicId, budgetLines, budgetSig, before));
+      }
     }
 
     function applyOptimisticProjectWrite(payload, schema, mode, projectRow, valuesByKey) {
@@ -3736,9 +3776,12 @@
           rowHint: mode === 'CREATE' ? null : localRow._row,
           expectedHeaderSig: headerSig,
           valuesByKey,
-          baseValuesByKey: mode === 'UPDATE' ? baseValuesByKey : null
+          baseValuesByKey: mode === 'UPDATE' ? baseValuesByKey : null,
+          budgetLines: job && job.budgetLines ? job.budgetLines : undefined
         });
         const savedRow = res.projectRow;
+        if (res.budget && Array.isArray(res.budget.lines)) setBudgetLinesFor(savedRow._id, res.budget.lines, res.budget.headerSig);
+        if (mode === 'CREATE' && res.message && res.message.indexOf('BUDGET tab lines were not added') !== -1) showToast(res.message, 'error', 9000);
         if (res.headerSig) payload.headerSig = res.headerSig;
         const idx = payload.rows.indexOf(localRow);
         if (idx !== -1) payload.rows[idx] = savedRow;
@@ -3781,6 +3824,528 @@
         if (idx !== -1) STATE.sheetJobs.splice(idx, 1);
         if (localRow) delete localRow._optimisticSnapshot;
       }
+    }
+
+    // =========================================================================
+    // 4b. BUDGET TAB — a topic's lines, shown in its detail view and under its
+    //     row in the live table. Read once in the background, saved per topic.
+    // =========================================================================
+    const BUDGET_SEC_ID = '__BUDGET_TAB__';
+
+    function budgetKey(id) {
+      return String(id == null ? '' : id).trim().toUpperCase();
+    }
+
+    function budgetReady() {
+      return STATE.budget.status === 'ready' && Boolean(STATE.budget.data && STATE.budget.data.available);
+    }
+
+    function budgetLinesFor(id) {
+      return (STATE.budget.byId && STATE.budget.byId.get(budgetKey(id))) || [];
+    }
+
+    function budgetLineOrder(a, b) {
+      return (a._row || 1e9) - (b._row || 1e9);
+    }
+
+    function indexBudget(data) {
+      const byId = new Map();
+      ((data && data.lines) || []).forEach(line => {
+        const key = budgetKey(line.id);
+        if (!byId.has(key)) byId.set(key, []);
+        byId.get(key).push(line);
+      });
+      STATE.budget.byId = byId;
+    }
+
+    // One read for the whole tab, outside the save queue. A cached answer is
+    // shown at once and re-read from the sheet once the topics are loaded.
+    function loadBudget(force) {
+      if (STATE.budget.promise && !force) return STATE.budget.promise;
+      const seq = ++STATE.budget.seq;
+      const gen = STATE.budget.writeGen;
+      if (!STATE.budget.data) STATE.budget.status = 'loading';
+      const run = callServer('apiGetBudgetLines', { force: Boolean(force) }).then(data => {
+        if (seq !== STATE.budget.seq) return;
+        if (STATE.budget.data && gen !== STATE.budget.writeGen) {
+          // A save landed while this read was running: keep the saved lines.
+          STATE.budget.fresh = false;
+          return;
+        }
+        STATE.budget.data = data || { available: false };
+        STATE.budget.status = data && data.available ? 'ready' : 'unavailable';
+        STATE.budget.error = '';
+        STATE.budget.fresh = !(data && data._fromCache);
+        indexBudget(STATE.budget.data);
+        onBudgetChanged(null);
+      }, err => {
+        if (seq !== STATE.budget.seq) return;
+        STATE.budget.error = err.message || String(err);
+        if (!STATE.budget.data) STATE.budget.status = 'error';
+        onBudgetChanged(null);
+      }).finally(() => {
+        if (STATE.budget.promise === run) STATE.budget.promise = null;
+      });
+      STATE.budget.promise = run;
+      return run;
+    }
+
+    function refreshBudgetIfStale() {
+      if (STATE.budget.status === 'idle') { loadBudget(false); return; }
+      if (STATE.budget.data && !STATE.budget.fresh && !STATE.budget.promise && !STATE.sheetWrites) loadBudget(true);
+    }
+
+    function setBudgetLinesFor(projectId, lines, headerSig) {
+      STATE.budget.writeGen += 1;
+      const data = STATE.budget.data;
+      if (!data || !data.available) return;
+      const key = budgetKey(projectId);
+      const mine = (lines || []).slice().sort(budgetLineOrder);
+      data.lines = (data.lines || []).filter(line => budgetKey(line.id) !== key).concat(mine);
+      data.lines.sort(budgetLineOrder);
+      if (headerSig) data.headerSig = headerSig;
+      if (mine.length) STATE.budget.byId.set(key, mine);
+      else STATE.budget.byId.delete(key);
+      onBudgetChanged(projectId);
+    }
+
+    function onBudgetChanged(projectId) {
+      const table = document.getElementById('projectsTable');
+      if (table) table.classList.toggle('no-budget', STATE.budget.status === 'unavailable');
+      refreshBudgetSubrows(projectId);
+      const m = STATE.modal;
+      if (!m.isOpen || !m.budget || m.budget.dirty) return;
+      const topicId = m.projectRow ? m.projectRow._id : '';
+      if (!m.budget.pending && projectId != null && budgetKey(projectId) !== budgetKey(topicId)) return;
+      initModalBudget();
+      renderModalBudget();
+    }
+
+    // ---- shared table markup ------------------------------------------------
+    function budgetViewColumns(data) {
+      return ((data && data.columns) || []).filter(col => col.idx !== data.idCol);
+    }
+
+    function budgetHeadHtml(cols) {
+      const groups = [];
+      cols.forEach(col => {
+        const title = col.catL2 || '';
+        const last = groups[groups.length - 1];
+        if (last && last.title === title) last.span += 1;
+        else groups.push({ title: title, span: 1 });
+      });
+      const groupRow = groups.some(g => g.title)
+        ? '<tr class="budget-group-row"><th class="budget-row-col"></th>' +
+            groups.map(g => '<th colspan="' + g.span + '">' + escHtml(g.title) + '</th>').join('') +
+          '</tr>'
+        : '';
+      const labelRow = '<tr><th class="budget-row-col">Row</th>' + cols.map(col =>
+        '<th class="' + (col.type === 'number' ? 'num' : '') + '" title="' + escAttr('Column ' + col.colLetter + ' · ' + col.label) + '">' + escHtml(col.label) + '</th>'
+      ).join('') + '</tr>';
+      return '<thead>' + groupRow + labelRow + '</thead>';
+    }
+
+    function budgetCellValue(line, c) {
+      if (line.values && Object.prototype.hasOwnProperty.call(line.values, c)) return line.values[c];
+      const v = line.v && line.v[c];
+      return v == null ? '' : v;
+    }
+
+    function budgetPlain(col, val) {
+      if (val === '' || val == null) return '<span class="num-zero">—</span>';
+      if (col.type === 'checkbox') return (val === true || String(val).toLowerCase() === 'true') ? 'Yes' : 'No';
+      if (col.type === 'number' && !isNaN(Number(val))) {
+        return escHtml(Number(val).toLocaleString('en-US', { maximumFractionDigits: 2 }));
+      }
+      return escHtml(val);
+    }
+
+    function budgetControl(col, val, li) {
+      const attrs = 'data-bl="' + li + '" data-bc="' + col.idx + '" aria-label="' + escAttr(col.label) + '"';
+      const str = val == null ? '' : String(val);
+      if (col.type === 'checkbox') {
+        return '<input type="checkbox" ' + attrs + ((val === true || str.toLowerCase() === 'true') ? ' checked' : '') + '>';
+      }
+      if (col.type === 'select' && col.options && col.options.length) {
+        const opts = ['<option value="">—</option>'].concat(col.options.map(o =>
+          '<option value="' + escAttr(o) + '"' + (o === str ? ' selected' : '') + '>' + escHtml(o) + '</option>'
+        ));
+        if (str && col.options.indexOf(str) === -1) opts.push('<option value="' + escAttr(str) + '" selected>' + escHtml(str) + '</option>');
+        return '<select class="f-control budget-input" ' + attrs + '>' + opts.join('') + '</select>';
+      }
+      if (col.type === 'number') {
+        return '<input type="number" step="any" class="f-control budget-input is-num" ' + attrs + ' value="' + escAttr(str) + '">';
+      }
+      if (col.type === 'date' && (!str || /^\d{4}-\d{2}-\d{2}$/.test(str))) {
+        return '<input type="date" class="f-control budget-input" ' + attrs + ' value="' + escAttr(str) + '">';
+      }
+      return '<input type="text" class="f-control budget-input" ' + attrs + ' value="' + escAttr(str) + '">';
+    }
+
+    function budgetRowsHtml(data, lines, editable, canRemove) {
+      const cols = budgetViewColumns(data);
+      return lines.map((line, li) => {
+        const label = line.row ? String(line.row) : (line.locked ? 'Saving…' : 'New');
+        const remove = editable && line.isNew && canRemove
+          ? '<button type="button" class="budget-remove" title="Remove this new line" onclick="removeModalBudgetLine(' + li + ')">✕</button>'
+          : '';
+        const cells = cols.map(col => {
+          const val = budgetCellValue(line, col.idx);
+          const formula = (line.f || []).indexOf(col.idx) !== -1;
+          const canCell = editable && !line.locked && !formula && canUserEditCategory(col.catL1);
+          const cls = ((col.type === 'number' ? 'num' : '') + (formula ? ' is-formula' : '')).trim();
+          return '<td' + (cls ? ' class="' + cls + '"' : '') + (formula ? ' title="Sheet formula"' : '') + '>' +
+            (canCell ? budgetControl(col, val, li) : budgetPlain(col, val)) + '</td>';
+        }).join('');
+        return '<tr' + (line.isNew ? ' class="is-new"' : '') + '><td class="budget-row-col">' + escHtml(label) + remove + '</td>' + cells + '</tr>';
+      }).join('');
+    }
+
+    function budgetTableHtml(data, lines, editable, canRemove, compact) {
+      return '<div class="budget-table-wrap"><table class="budget-table' + (compact ? ' is-compact' : '') + '">' +
+        budgetHeadHtml(budgetViewColumns(data)) +
+        '<tbody>' + budgetRowsHtml(data, lines, editable, canRemove) + '</tbody></table></div>';
+    }
+
+    function budgetStatusNote() {
+      if (STATE.budget.status === 'error') {
+        return '<div class="budget-note is-error">Could not read the BUDGET tab: ' + escHtml(STATE.budget.error) +
+          ' <button type="button" class="btn btn-tonal btn-sm" onclick="event.stopPropagation(); loadBudget(true)">Retry</button></div>';
+      }
+      if (STATE.budget.status === 'unavailable') return '<div class="budget-note">This spreadsheet has no BUDGET tab.</div>';
+      return '<div class="budget-note is-loading"><span class="budget-spinner"></span>Loading the BUDGET tab…</div>';
+    }
+
+    function budgetCountLabel(n) {
+      return n + ' line' + (n === 1 ? '' : 's');
+    }
+
+    // ---- topic detail view --------------------------------------------------
+    function budgetLineFromSheet(line) {
+      return { row: line._row || 0, isNew: false, locked: !line._row, v: line.v || [], f: line.f || [], values: {} };
+    }
+
+    function defaultBudgetLines(data) {
+      const typeCol = data && data.typeCol >= 0 ? data.columns[data.typeCol] : null;
+      const types = typeCol && typeCol.options ? typeCol.options : [];
+      if (!types.length) return [{ row: 0, isNew: true, v: [], f: [], values: {} }];
+      return types.map(type => ({ row: 0, isNew: true, v: [], f: [], values: { [typeCol.idx]: type } }));
+    }
+
+    function copiedBudgetLines(data, sourceId) {
+      return budgetLinesFor(sourceId).filter(line => line._row).map(line => {
+        const values = {};
+        data.columns.forEach(col => {
+          if (col.idx === data.idCol || (line.f || []).indexOf(col.idx) !== -1) return;
+          const val = line.v[col.idx];
+          if (val !== '' && val != null) values[col.idx] = val;
+        });
+        return { row: 0, isNew: true, v: [], f: [], values: values };
+      });
+    }
+
+    function initModalBudget() {
+      const m = STATE.modal;
+      if (STATE.activeTabId !== 'PROJECTS' || STATE.budget.status === 'unavailable') {
+        m.budget = null;
+        return;
+      }
+      const data = budgetReady() ? STATE.budget.data : null;
+      const mb = { pending: !data, dirty: false, headerSig: data ? data.headerSig : '', lines: [] };
+      if (data && m.mode === 'CREATE') {
+        const copied = m.sourceRow ? copiedBudgetLines(data, m.sourceRow._id) : [];
+        mb.lines = copied.length ? copied : defaultBudgetLines(data);
+      } else if (data && m.projectRow) {
+        mb.lines = budgetLinesFor(m.projectRow._id).map(budgetLineFromSheet);
+      }
+      m.budget = mb;
+    }
+
+    function modalBudgetEditable() {
+      const m = STATE.modal;
+      return Boolean(m.canEdit && m.budget && !m.budget.pending && budgetReady() && isLiveWriteUnlocked());
+    }
+
+    function modalBudgetBodyHtml() {
+      const mb = STATE.modal.budget;
+      if (!mb) return '';
+      if (mb.pending) return budgetStatusNote();
+      const data = STATE.budget.data;
+      const editable = modalBudgetEditable();
+      const canRemove = STATE.modal.mode !== 'CREATE' || mb.lines.length > 1;
+      const table = mb.lines.length
+        ? budgetTableHtml(data, mb.lines, editable, canRemove, false)
+        : '<div class="budget-note">No line for this topic in the ' + escHtml(data.sheetName) + ' tab yet.</div>';
+      const actions = editable
+        ? '<div class="budget-actions">' +
+            '<button type="button" class="btn btn-tonal btn-sm" onclick="addModalBudgetLine()">+ Add budget line</button>' +
+            '<span class="budget-hint">' + (STATE.modal.mode === 'CREATE'
+              ? 'These lines are written to the ' + escHtml(data.sheetName) + ' tab with the new topic ID.'
+              : 'New lines are added at the end of the ' + escHtml(data.sheetName) + ' tab.') + '</span>' +
+          '</div>'
+        : '';
+      return table + actions;
+    }
+
+    function modalBudgetCountText() {
+      const mb = STATE.modal.budget;
+      if (!mb) return '';
+      return mb.pending ? '…' : String(mb.lines.length);
+    }
+
+    function modalBudgetSidebarHtml(activeCatId) {
+      if (!STATE.modal.budget) return '';
+      return '<button type="button" class="pm-cat-btn pm-cat-budget' + (activeCatId === BUDGET_SEC_ID ? ' is-active' : '') + '" data-cat-id="' + BUDGET_SEC_ID + '" onclick="selectModalCategory(\'' + BUDGET_SEC_ID + '\')">' +
+          '<span>BUDGET tab</span><span class="pm-cat-count" id="pmBudgetCatCount">' + modalBudgetCountText() + '</span>' +
+        '</button>';
+    }
+
+    function modalBudgetSectionHtml() {
+      const mb = STATE.modal.budget;
+      if (!mb) return '';
+      const data = STATE.budget.data;
+      const labels = data && data.columns ? data.columns.map(c => c.label + ' ' + (c.catL2 || '')).join(' ') : '';
+      const title = (data && data.sheetName) || 'BUDGET';
+      return (
+        '<section class="cat-section budget-section" data-sec-cat="' + BUDGET_SEC_ID + '" data-budget-sec="1" data-field-search="' + escAttr(('budget ' + title + ' ' + labels).toLowerCase()) + '">' +
+          '<div class="cat-section-header"><div class="cat-section-title">' + escHtml(title) + ' tab</div>' +
+            '<span class="chip chip-neutral" id="pmBudgetChip">' + (mb.pending ? 'Loading…' : budgetCountLabel(mb.lines.length)) + '</span></div>' +
+          '<div class="budget-sec-body" id="pmBudgetBody">' + modalBudgetBodyHtml() + '</div>' +
+        '</section>'
+      );
+    }
+
+    function renderModalBudget() {
+      const mb = STATE.modal.budget;
+      const sec = document.querySelector('#pmContent [data-budget-sec]');
+      const btn = document.querySelector('#pmCatList .pm-cat-budget');
+      if (!mb) {
+        if (sec) sec.remove();
+        if (btn) btn.remove();
+        return;
+      }
+      if (!sec) {
+        document.getElementById('pmContent').insertAdjacentHTML('beforeend', modalBudgetSectionHtml());
+        document.getElementById('pmCatList').insertAdjacentHTML('beforeend', modalBudgetSidebarHtml(STATE.modal.selectedCatId));
+        applyModalFilterView();
+        return;
+      }
+      document.getElementById('pmBudgetBody').innerHTML = modalBudgetBodyHtml();
+      document.getElementById('pmBudgetChip').textContent = mb.pending ? 'Loading…' : budgetCountLabel(mb.lines.length);
+      const count = document.getElementById('pmBudgetCatCount');
+      if (count) count.textContent = modalBudgetCountText();
+    }
+
+    function markModalBudgetDirty() {
+      const mb = STATE.modal.budget;
+      if (!mb) return;
+      mb.dirty = mb.lines.some(line => line.isNew || Object.keys(line.values).length > 0) || Boolean(mb.touched);
+      recomputeModalDirty();
+    }
+
+    function recomputeModalDirty() {
+      const m = STATE.modal;
+      const budgetDirty = Boolean(m.budget && m.budget.dirty);
+      const fieldsDirty = Boolean(m.dirtyKeys && m.dirtyKeys.size > 0);
+      m.isDirty = m.mode === 'CREATE'
+        ? (Boolean(m.sourceRow) || fieldsDirty || budgetDirty)
+        : (fieldsDirty || budgetDirty);
+    }
+
+    function onModalBudgetInput(ev) {
+      const el = ev.target;
+      if (!el || !el.hasAttribute || !el.hasAttribute('data-bl')) return;
+      const mb = STATE.modal.budget;
+      if (!mb) return;
+      const line = mb.lines[Number(el.getAttribute('data-bl'))];
+      if (!line) return;
+      const c = Number(el.getAttribute('data-bc'));
+      const val = el.type === 'checkbox' ? el.checked : el.value;
+      const orig = line.v[c] == null ? '' : line.v[c];
+      if (!line.isNew && String(val) === String(orig)) delete line.values[c];
+      else line.values[c] = val;
+      if (STATE.modal.mode === 'CREATE') mb.touched = true;
+      markModalBudgetDirty();
+    }
+
+    function addModalBudgetLine() {
+      const mb = STATE.modal.budget;
+      if (!mb || !modalBudgetEditable()) return;
+      mb.lines.push({ row: 0, isNew: true, v: [], f: [], values: {} });
+      markModalBudgetDirty();
+      renderModalBudget();
+      const rows = document.querySelectorAll('#pmBudgetBody tbody tr');
+      const last = rows[rows.length - 1];
+      const input = last && last.querySelector('[data-bl]');
+      if (input) {
+        input.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        input.focus({ preventScroll: true });
+      }
+    }
+
+    function removeModalBudgetLine(li) {
+      const mb = STATE.modal.budget;
+      if (!mb || !mb.lines[li] || !mb.lines[li].isNew) return;
+      mb.lines.splice(li, 1);
+      if (STATE.modal.mode === 'CREATE') mb.touched = true;
+      markModalBudgetDirty();
+      renderModalBudget();
+    }
+
+    // What the form sends: every line on creation, else the edited cells (with
+    // the values they had when the form opened) and the new lines.
+    function collectModalBudgetLines() {
+      const mb = STATE.modal.budget;
+      if (!mb || mb.pending) return null;
+      if (STATE.modal.mode === 'CREATE') return mb.lines.map(line => ({ values: Object.assign({}, line.values) }));
+      const out = [];
+      mb.lines.forEach(line => {
+        if (line.locked) return;
+        if (line.isNew) {
+          out.push({ row: 0, values: Object.assign({}, line.values) });
+          return;
+        }
+        const keys = Object.keys(line.values);
+        if (!keys.length) return;
+        const base = {};
+        keys.forEach(k => { base[k] = line.v[k] == null ? '' : line.v[k]; });
+        out.push({ row: line.row, base: base, values: Object.assign({}, line.values) });
+      });
+      return out;
+    }
+
+    function applyOptimisticBudget(projectId, lines) {
+      const data = STATE.budget.data;
+      const before = budgetLinesFor(projectId).slice();
+      const next = before.map(line => Object.assign({}, line, { v: line.v.slice() }));
+      lines.forEach(change => {
+        if (change.row) {
+          const target = next.find(line => line._row === change.row);
+          if (target) Object.keys(change.values).forEach(k => { target.v[k] = change.values[k]; });
+          return;
+        }
+        const v = data.columns.map(() => '');
+        v[data.idCol] = projectId;
+        Object.keys(change.values).forEach(k => { v[k] = change.values[k]; });
+        next.push({ _row: 0, id: projectId, v: v, f: [] });
+      });
+      setBudgetLinesFor(projectId, next, null);
+      return before;
+    }
+
+    async function persistBudgetWrite(projectId, lines, headerSig, before) {
+      try {
+        const res = await callServer('apiSaveBudgetLines', { projectId: projectId, headerSig: headerSig, lines: lines });
+        setBudgetLinesFor(projectId, res.lines || [], res.headerSig);
+      } catch (err) {
+        setBudgetLinesFor(projectId, before, null);
+        const msg = err.message || String(err);
+        if (msg.indexOf('columns were modified') !== -1 || msg.indexOf('Conflict') !== -1) {
+          STATE.budget.fresh = false;
+          loadBudget(true);
+        }
+        throw err;
+      }
+    }
+
+    // ---- live table: a small button on the ID unfolds the topic's lines -----
+    function budgetToggleHtml(row) {
+      if (STATE.activeTabId !== 'PROJECTS' || !row || !row._id || row._optimistic) return '';
+      const open = STATE.budgetOpen.has(budgetKey(row._id));
+      return '<button type="button" class="budget-toggle' + (open ? ' is-open' : '') + '" aria-expanded="' + open + '" ' +
+        'title="' + (open ? 'Hide' : 'Show') + ' the BUDGET lines" data-budget-id="' + escAttr(row._id) + '" onclick="toggleBudgetRow(event, this)">' +
+        '<svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 6 15 12 9 18"></polyline></svg>' +
+      '</button>';
+    }
+
+    function tableColumnCount() {
+      const tr = document.querySelector('#tableHead tr');
+      return tr ? tr.children.length : 1;
+    }
+
+    function budgetSubrowInner(key) {
+      let body;
+      let count = '';
+      const data = STATE.budget.data;
+      if (!budgetReady()) {
+        body = budgetStatusNote();
+      } else {
+        const lines = budgetLinesFor(key).map(budgetLineFromSheet);
+        count = '<span class="chip chip-neutral">' + budgetCountLabel(lines.length) + '</span>';
+        body = lines.length
+          ? budgetTableHtml(data, lines, false, false, true)
+          : '<div class="budget-note">No line for ' + escHtml(key) + ' in the ' + escHtml(data.sheetName) + ' tab.</div>';
+      }
+      return (
+        '<td colspan="' + tableColumnCount() + '" class="budget-subrow-cell">' +
+          '<div class="budget-panel">' +
+            '<div class="budget-panel-head">' +
+              '<span class="budget-panel-title">' + escHtml((data && data.sheetName) || 'BUDGET') + ' · ' + escHtml(key) + '</span>' + count +
+              '<button type="button" class="btn btn-ghost btn-sm" data-budget-id="' + escAttr(key) + '" onclick="openBudgetInTopic(event, this)">Open in topic ↗</button>' +
+            '</div>' +
+            body +
+          '</div>' +
+        '</td>'
+      );
+    }
+
+    // Keeps one sub-row right under each unfolded topic, whatever the sort.
+    function placeBudgetSubrows() {
+      const tbody = document.getElementById('tableBody');
+      if (!tbody) return;
+      const existing = new Map();
+      tbody.querySelectorAll('tr.budget-subrow').forEach(tr => existing.set(tr.getAttribute('data-budget-for'), tr));
+      const used = new Set();
+      if (STATE.activeTabId === 'PROJECTS' && STATE.budgetOpen.size) {
+        const items = STATE.filteredRows || [];
+        for (let i = 0; i < items.length; i++) {
+          const item = items[i];
+          const key = budgetKey(item.row && item.row._id);
+          if (!key || !STATE.budgetOpen.has(key) || !item._tr || !item._tr.isConnected) continue;
+          let sub = existing.get(key);
+          if (!sub) {
+            sub = document.createElement('tr');
+            sub.className = 'budget-subrow';
+            sub.setAttribute('data-budget-for', key);
+            sub.innerHTML = budgetSubrowInner(key);
+          }
+          if (item._tr.nextSibling !== sub) item._tr.after(sub);
+          used.add(key);
+        }
+      }
+      existing.forEach((tr, key) => { if (!used.has(key)) tr.remove(); });
+    }
+
+    function refreshBudgetSubrows(projectId) {
+      const want = projectId == null ? null : budgetKey(projectId);
+      document.querySelectorAll('#tableBody tr.budget-subrow').forEach(tr => {
+        const key = tr.getAttribute('data-budget-for');
+        if (want && key !== want) return;
+        tr.innerHTML = budgetSubrowInner(key);
+      });
+    }
+
+    function toggleBudgetRow(ev, btn) {
+      if (ev) ev.stopPropagation();
+      const key = budgetKey(btn.getAttribute('data-budget-id'));
+      if (!key) return;
+      if (STATE.budgetOpen.has(key)) STATE.budgetOpen.delete(key);
+      else STATE.budgetOpen.add(key);
+      const open = STATE.budgetOpen.has(key);
+      btn.classList.toggle('is-open', open);
+      btn.setAttribute('aria-expanded', String(open));
+      btn.title = (open ? 'Hide' : 'Show') + ' the BUDGET lines';
+      if (open && (STATE.budget.status === 'idle' || STATE.budget.status === 'error')) loadBudget(true);
+      placeBudgetSubrows();
+    }
+
+    function openBudgetInTopic(ev, btn) {
+      if (ev) ev.stopPropagation();
+      const key = budgetKey(btn.getAttribute('data-budget-id'));
+      const index = (STATE.filteredRows || []).findIndex(item => budgetKey(item.row._id) === key);
+      if (index < 0) return;
+      openProjectRowModal(index);
+      if (STATE.modal.isOpen && STATE.modal.budget) selectModalCategory(BUDGET_SEC_ID);
     }
 
     // =========================================================================

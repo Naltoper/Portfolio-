@@ -22,7 +22,9 @@ const RPC_FUNCTIONS = [
   'apiAdminMilestoneAction',
   'apiAdminUsersAction',
   'apiSetCategoryAccess',
-  'apiSearchPeople'
+  'apiSearchPeople',
+  'apiGetBudgetLines',
+  'apiSaveBudgetLines'
 ];
 
 function loadApp(workbook) {
