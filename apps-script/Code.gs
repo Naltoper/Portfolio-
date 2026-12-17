@@ -32,6 +32,7 @@ const APP_CONFIG = Object.freeze({
   },
   DROPDOWN_SCAN_ROWS: 8,
   PREVIEW_ROWS: 10,
+  ROW_CHUNK_ROWS: 1000,
   ROW_PROBE_SPAN: 2000,
 
   MILESTONES: [
@@ -3173,36 +3174,55 @@ function apiLoadMoreRows(opts) {
 
     const meta = CacheHelper.getSmallJson(CACHE_KEYS.SYS_META);
     const sheetName = (meta && meta.mainSheetName) || APP_CONFIG.MAIN_SHEET_NAME;
-    const endRow = lastSheetRow;
+    const chunk = Math.max(1, APP_CONFIG.ROW_CHUNK_ROWS);
+    const endRow = Math.min(lastSheetRow, startRow + chunk - 1);
     const windowRows = FastSheetReader.fetchRowWindow(sheetName, cached.schema, startRow, endRow);
     if (!windowRows) throw new Error('Sheets API is not available.');
 
-    const byRow = {};
-    (cached.rows || []).forEach(row => { byRow[row._row] = row; });
-    (windowRows.rows || []).forEach(row => { byRow[row._row] = row; });
-    const merged = Object.keys(byRow).map(key => byRow[key]);
-    merged.sort((a, b) => a._row - b._row);
+    const rowsComplete = endRow >= lastSheetRow;
+    const nextSheetRow = endRow + 1;
     const distinct = {};
     (cached.distinct3Digits || []).concat(windowRows.distinct3Digits || []).forEach(code => {
       if (code) distinct[code] = true;
     });
-    merged.forEach(row => { if (row._3d) distinct[row._3d] = true; });
-    const distinct3Digits = Object.keys(distinct).sort();
-    const rowsComplete = endRow >= lastSheetRow;
-    const nextSheetRow = endRow + 1;
-    cached.rows = merged;
-    cached.distinct3Digits = distinct3Digits;
-    cached.rowsComplete = rowsComplete;
-    cached.nextSheetRow = nextSheetRow;
-    cached.lastSheetRow = lastSheetRow;
-    cached._cachedAt = Date.now();
-    CacheHelper.putJson(CACHE_KEYS.LIVE_TAB, cached, APP_CONFIG.LIVE_CACHE_TTL_SECONDS);
+    (windowRows.rows || []).forEach(row => { if (row._3d) distinct[row._3d] = true; });
+
+    // Each window is kept under its own key; the shared table is written once,
+    // with the last window, instead of being rewritten after every window.
+    const partKey = CACHE_KEYS.LIVE_TAB + '_PART_' + startRow;
+    if (!rowsComplete) {
+      CacheHelper.putJson(partKey, { headerSig: cached.headerSig, rows: windowRows.rows || [] }, APP_CONFIG.LIVE_CACHE_TTL_SECONDS);
+    } else if (cached.rowsComplete === false) {
+      const byRow = {};
+      (cached.rows || []).forEach(row => { byRow[row._row] = row; });
+      let partsOk = true;
+      const firstPart = Number(cached.nextSheetRow) || APP_CONFIG.ROWS.DATA_START;
+      for (let at = firstPart; at < startRow && partsOk; at += chunk) {
+        const part = CacheHelper.getJson(CACHE_KEYS.LIVE_TAB + '_PART_' + at);
+        if (!part || part.headerSig !== cached.headerSig || !Array.isArray(part.rows)) partsOk = false;
+        else part.rows.forEach(row => { byRow[row._row] = row; });
+        CacheHelper.remove(CACHE_KEYS.LIVE_TAB + '_PART_' + at);
+      }
+      (windowRows.rows || []).forEach(row => { byRow[row._row] = row; });
+      if (partsOk) {
+        const merged = Object.keys(byRow).map(key => byRow[key]);
+        merged.sort((a, b) => a._row - b._row);
+        merged.forEach(row => { if (row._3d) distinct[row._3d] = true; });
+        cached.rows = merged;
+        cached.distinct3Digits = Object.keys(distinct).sort();
+        cached.rowsComplete = true;
+        cached.nextSheetRow = nextSheetRow;
+        cached.lastSheetRow = lastSheetRow;
+        cached._cachedAt = Date.now();
+        CacheHelper.putJson(CACHE_KEYS.LIVE_TAB, cached, APP_CONFIG.LIVE_CACHE_TTL_SECONDS);
+      }
+    }
 
     return {
       ok: true,
       data: {
         rows: windowRows.rows || [],
-        distinct3Digits,
+        distinct3Digits: Object.keys(distinct).sort(),
         nextSheetRow,
         rowsComplete,
         headerSig: cached.headerSig

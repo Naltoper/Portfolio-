@@ -403,7 +403,11 @@
        CLIENT-SIDE JAVASCRIPT LOGIC
        ===================================================================== -->
   <script>
+    const APP_CONFIG_CLIENT = { DATA_START: 5 };
+
     const STATE = {
+      tabPrefetch: {},
+      prefetchTimer: 0,
       user: null,
       realUser: null,
       demoOverride: null,
@@ -515,6 +519,7 @@
 
         if (STATE.rowsLoading) loadRemainingRows();
         else if (!STATE.isLiveSynced) runInitialLiveSync();
+        else scheduleBackgroundPrefetch();
       } catch (err) {
         window.__APP_BOOTED__ = true;
         document.getElementById('bootSpinner').style.display = 'none';
@@ -593,7 +598,11 @@
         STATE.isLiveSynced = true;
         STATE.liveSyncError = '';
         if (payload) renderContextBanner(payload);
-        if (STATE.activeTabId === 'PROJECTS') applyFiltersAndRender();
+        if (STATE.activeTabId === 'PROJECTS') {
+          applyFiltersAndRender();
+          if (payload) refreshOpenModalAfterSync(payload);
+        }
+        scheduleBackgroundPrefetch();
       } catch (err) {
         if (seq !== STATE.rowLoadSeq) return;
         STATE.rowsLoading = false;
@@ -603,6 +612,32 @@
         if (STATE.tabCache['PROJECTS']) renderContextBanner(STATE.tabCache['PROJECTS']);
         showToast(STATE.liveSyncError, 'error', 7000);
       }
+    }
+
+    // A topic opened while rows were still loading is view only. Once the list
+    // is complete and verified, reopen it in place with the editing rights it now has.
+    function refreshOpenModalAfterSync(liveTab) {
+      if (!STATE.modal.isOpen || !STATE.modal.projectRow || STATE.modal.isDirty || STATE.modal.mode === 'CREATE') return;
+      const rows = (liveTab && liveTab.rows) || [];
+      const curId = STATE.modal.projectRow._id;
+      const curRowNum = STATE.modal.projectRow._row;
+      const freshRow = rows.find(r => r._id === curId) || rows.find(r => r._row === curRowNum);
+      if (!freshRow) {
+        closeProjectOverlay(true);
+        showToast('The inspected topic was moved or removed in the Master Sheet.', 'info');
+        return;
+      }
+      const canEditNow = !liveTab.isReadOnlyTab && isLiveWriteUnlocked() && canUserEdit3d(freshRow._3d);
+      const viewSnapshot = {
+        selectedCatId: STATE.modal.selectedCatId,
+        searchVal: document.getElementById('pmFieldSearch').value,
+        scrollTop: document.getElementById('pmContent').scrollTop
+      };
+      STATE.modal.projectRow = freshRow;
+      STATE.modal.canEdit = canEditNow;
+      STATE.modal.mode = canEditNow ? 'UPDATE' : 'VIEW';
+      STATE.modal.openedHeaderSig = liveTab.headerSig || '';
+      buildAndOpenProjectModal(viewSnapshot);
     }
 
     async function runInitialLiveSync() {
@@ -636,30 +671,9 @@
         if (STATE.activeTabId === 'PROJECTS') {
           activateTabPayload(res.liveTab, false);
 
-          // If the user opened a project in read-only mode while syncing, unlock/refresh it in place
-          if (STATE.modal.isOpen && STATE.modal.projectRow && !STATE.modal.isDirty) {
-            const curId = STATE.modal.projectRow._id;
-            const curRowNum = STATE.modal.projectRow._row;
-            const freshRow = (res.liveTab.rows || []).find(r => r._id === curId) ||
-                             (res.liveTab.rows || []).find(r => r._row === curRowNum);
-            if (freshRow) {
-              const canEditNow = canUserEdit3d(freshRow._3d);
-              const viewSnapshot = {
-                selectedCatId: STATE.modal.selectedCatId,
-                searchVal: document.getElementById('pmFieldSearch').value,
-                scrollTop: document.getElementById('pmContent').scrollTop
-              };
-              STATE.modal.projectRow = freshRow;
-              STATE.modal.canEdit = canEditNow;
-              STATE.modal.mode = canEditNow ? 'UPDATE' : 'VIEW';
-              STATE.modal.openedHeaderSig = res.liveTab.headerSig || '';
-              buildAndOpenProjectModal(viewSnapshot);
-            } else {
-              closeProjectOverlay(true);
-              showToast('The inspected topic was moved or removed in the Master Sheet.', 'info');
-            }
-          }
+          refreshOpenModalAfterSync(res.liveTab);
         }
+        scheduleBackgroundPrefetch();
         return true;
       } catch (syncErr) {
         if (syncSeq !== STATE.liveSyncSeq) return false;
@@ -955,7 +969,7 @@
       renderMilestoneTabs();
       syncGridEditButton();
       showSnapshotPlaceholder(m);
-      enqueueSheetWrite(() => loadSnapshotTab(tabId, previousTabId), 'Loading…');
+      loadSnapshotTab(tabId, previousTabId).catch(err => showToast(err.message || String(err), 'error', 6000));
     }
 
     function showSnapshotPlaceholder(milestone) {
@@ -981,9 +995,41 @@
       });
     }
 
+    // Background reads: frozen snapshot tabs are fetched once the live list is
+    // complete, so clicking their tab shows them at once. They never go through
+    // the save queue, so a save is never stuck behind them.
+    function scheduleBackgroundPrefetch() {
+      if (STATE.prefetchTimer) return;
+      STATE.prefetchTimer = setTimeout(runBackgroundPrefetch, 1200);
+    }
+
+    async function runBackgroundPrefetch() {
+      STATE.prefetchTimer = 0;
+      const list = (STATE.milestones || []).filter(m => !m.isLive && m.status === 'UNLOCKED' && m.fileId);
+      for (let i = 0; i < list.length; i++) {
+        const id = list[i].id;
+        if (STATE.tabCache[id] || STATE.tabPrefetch[id]) continue;
+        try { await prefetchTab(id); } catch (_) {}
+      }
+    }
+
+    function prefetchTab(tabId) {
+      if (!STATE.tabPrefetch[tabId]) {
+        STATE.tabPrefetch[tabId] = callServer('apiGetTabData', tabId)
+          .then(payload => {
+            if (!STATE.tabCache[tabId]) STATE.tabCache[tabId] = payload;
+            return STATE.tabCache[tabId];
+          })
+          .finally(() => { delete STATE.tabPrefetch[tabId]; });
+      }
+      return STATE.tabPrefetch[tabId];
+    }
+
     async function loadSnapshotTab(tabId, previousTabId) {
       try {
-        const payload = await callServer('apiGetTabData', tabId);
+        const payload = STATE.tabPrefetch[tabId]
+          ? await STATE.tabPrefetch[tabId]
+          : await callServer('apiGetTabData', tabId);
         STATE.tabCache[tabId] = payload;
         if (STATE.activeTabId !== tabId) return;
         renderMilestoneTabs();
@@ -1094,14 +1140,19 @@
           const shown = (STATE.tabCache['PROJECTS'] && STATE.tabCache['PROJECTS'].rows)
             ? STATE.tabCache['PROJECTS'].rows.length
             : 0;
+          const livePayload = STATE.tabCache['PROJECTS'];
+          const total = livePayload && livePayload.lastSheetRow
+            ? Math.max(shown, livePayload.lastSheetRow - APP_CONFIG_CLIENT.DATA_START + 1)
+            : 0;
           banner.innerHTML =
             '<div class="banner-info">' +
               '<div class="banner-icon"><span class="sync-inline-spinner"></span></div>' +
               '<div>' +
-                '<div class="banner-title">Loading the rest of the topics… (' + shown + ' shown)</div>' +
-                '<div class="banner-desc">You can search, filter, and open topics already on screen. Editing unlocks when the list is complete.</div>' +
+                '<div class="banner-title">Loading the rest of the topics… (' + shown + (total ? ' of ~' + total : '') + ' shown) • View only</div>' +
+                '<div class="banner-desc">Topics arrive 1000 at a time. You can search, filter and open topics already on screen; editing unlocks when the list is complete.</div>' +
               '</div>' +
-            '</div>';
+            '</div>' +
+            (showCreateBtn ? '<div class="banner-actions"><button type="button" class="btn btn-primary-green" disabled title="View only while topics are loading">+ Add Topic</button></div>' : '');
           return;
         }
 
