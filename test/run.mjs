@@ -77,6 +77,7 @@ this.__app = {
   apiSaveProject: apiSaveProject,
   apiAdminMilestoneAction: apiAdminMilestoneAction,
   apiAdminUsersAction: apiAdminUsersAction,
+  apiSetCategoryAccess: apiSetCategoryAccess,
   apiSearchPeople: apiSearchPeople
 };
 `, context, { filename: 'Code.gs' });
@@ -110,7 +111,17 @@ check('Index.html pulls Styles in, and both client scripts parse', () => {
   assert.ok(authStateFn);
   assert.match(authStateFn[0], /renderMilestoneTabs\(\)/);
   assert.match(html, /function loadRemainingRows/);
+  const applyDemo = html.match(/async function applyDemoScope\(\) \{[\s\S]*?\n    \}/);
+  assert.ok(applyDemo);
+  assert.match(applyDemo[0], /active: true/);
+  assert.match(applyDemo[0], /role: role/);
+  assert.equal(applyDemo[0].includes('RESET'), false);
   assert.match(html, /apiLoadMoreRows/);
+  const refreshFn = html.match(/async function refreshCurrentTab\(\) \{[\s\S]*?\n    \}/);
+  assert.ok(refreshFn);
+  assert.equal(refreshFn[0].includes('setBusy'), false);
+  assert.match(refreshFn[0], /runInitialLiveSync\(\)/);
+  assert.match(refreshFn[0], /loadRemainingRows\(\)/);
   assert.match(html, /is-year-line/);
   const yearLabel = html.match(/function yearSubcategoryLabel\(title\) \{[\s\S]*?\n    \}/);
   assert.ok(yearLabel);
@@ -139,6 +150,12 @@ check('Index.html pulls Styles in, and both client scripts parse', () => {
   assert.match(html, /function modalControlWritable/);
   assert.match(html, /getAttribute\('data-locked'\) !== '1'/);
   assert.match(html, /id="btnGridEdit"/);
+  assert.match(html, /id="btnGridSave"/);
+  assert.match(html, /function saveGridEdits/);
+  assert.match(html, /function canUserEditCategory/);
+  assert.match(html, /id="admTabCategories"/);
+  assert.match(html, /function renderAmountEditors/);
+  assert.equal(html.includes('enqueueGridSave'), false);
   const nextGrid = html.match(/function findNextGridTarget\(cells, r, c, dRow, dCol\) \{[\s\S]*?\n    \}/);
   const yearMetric = html.match(/function yearMetricColumns\(finColsByYear, year, metricMode\) \{[\s\S]*?\n    \}/);
   const yearCols = html.match(/function editableYearColumn\(finColsByYear, year, metricMode\) \{[\s\S]*?\n    \}/);
@@ -338,24 +355,13 @@ check('a cold open paints the first 10 topics, then pages in the rest', () => {
   assert.equal(mid.initialTab._fromCache, true);
   assert.equal(mid.initialTab.rowsComplete, false);
   assert.equal(mid.initialTab.rows.length, 10);
-  let cursor = first.initialTab.nextSheetRow;
-  let count = first.initialTab.rows.length;
-  let guard = 0;
-  let done = false;
-  while (cursor <= first.initialTab.lastSheetRow && guard < 20) {
-    guard += 1;
-    const page = must(many.app.apiLoadMoreRows({
-      startRow: cursor,
-      lastSheetRow: first.initialTab.lastSheetRow,
-      headerSig: first.initialTab.headerSig
-    }), 'page');
-    count += page.rows.length;
-    cursor = page.nextSheetRow;
-    done = page.rowsComplete;
-    if (done) break;
-  }
-  assert.equal(done, true);
-  assert.equal(count, 25);
+  const page = must(many.app.apiLoadMoreRows({
+    startRow: first.initialTab.nextSheetRow,
+    lastSheetRow: first.initialTab.lastSheetRow,
+    headerSig: first.initialTab.headerSig
+  }), 'rest');
+  assert.equal(page.rowsComplete, true);
+  assert.equal(first.initialTab.rows.length + page.rows.length, 25);
   const warm = must(many.app.apiBootstrap(), 'warm after pages');
   assert.equal(warm.initialTab._fromCache, true);
   assert.equal(warm.initialTab.rows.length, 25);
@@ -599,7 +605,7 @@ check('freezing a milestone publishes a read-only copy, and locking hides it aga
   assert.ok(fc1.fileId);
   assert.deepEqual(
     master.sheets.map(sheet => sheet.name).sort(),
-    ['S&S Projects Database', '_SYS_SNAPSHOTS', '_SYS_USERS']
+    ['S&S Projects Database', '_SYS_CATEGORY_ACCESS', '_SYS_SNAPSHOTS', '_SYS_USERS']
   );
   const copy = [...state.workbooks.values()].find(workbook => workbook.id === fc1.fileId);
   assert.deepEqual(copy.sheets.map(sheet => sheet.name), ['S&S Projects Database']);
@@ -801,6 +807,108 @@ check('a new dropdown choice shows up on the next sync without a header change',
   sheetCell(master, 'S&S Projects Database', 6, 8).dv = validationList(['Draft', 'Go', 'Hold', 'Parked']);
   const lowerRow = must(app.apiSyncLiveState(), 'row 6 dropdown sync');
   assert.deepEqual(choiceList(column(lowerRow.liveTab.schema, 'Status').options), ['Draft', 'Go', 'Hold', 'Parked']);
+});
+
+check('category access can make a section view only or admin only', () => {
+  const saved = must(app.apiSetCategoryAccess({ access: { BUDGET: 'VIEW' } }), 'view only');
+  assert.equal(saved.access.BUDGET, 'VIEW');
+  const tab = must(app.apiGetTabData('PROJECTS'), 'topics');
+  const opex = column(tab.schema, 'Opex 2026');
+  const row = tab.rows.find(item => item._id === 'ES-0002');
+  const blocked = app.apiSaveProject({
+    mode: 'UPDATE',
+    projectId: 'ES-0002',
+    rowHint: row._row,
+    expectedHeaderSig: tab.headerSig,
+    baseValuesByKey: { [opex.key]: row.v[opex.idx] },
+    valuesByKey: { [opex.key]: '9' }
+  });
+  assert.equal(blocked.ok, false);
+  assert.match(blocked.error, /view only/);
+  assert.equal(sheetCell(master, 'S&S Projects Database', row._row, opex.idx + 1).v, row.v[opex.idx]);
+
+  must(app.apiSetCategoryAccess({ access: { BUDGET: 'ADMIN' } }), 'admins only');
+  state.activeEmail = 'editor.esa@airbus.com';
+  const editorDenied = app.apiSetCategoryAccess({ access: { BUDGET: 'EDIT' } });
+  assert.equal(editorDenied.ok, false);
+  const editorWrite = app.apiSaveProject({
+    mode: 'UPDATE',
+    projectId: 'ES-0002',
+    rowHint: row._row,
+    expectedHeaderSig: tab.headerSig,
+    baseValuesByKey: { [opex.key]: row.v[opex.idx] },
+    valuesByKey: { [opex.key]: '9' }
+  });
+  assert.equal(editorWrite.ok, false);
+  assert.match(editorWrite.error, /administrator/);
+  state.activeEmail = 'admin.deploy@airbus.com';
+  const adminWrite = must(app.apiSaveProject({
+    mode: 'UPDATE',
+    projectId: 'ES-0002',
+    rowHint: row._row,
+    expectedHeaderSig: tab.headerSig,
+    baseValuesByKey: { [opex.key]: row.v[opex.idx] },
+    valuesByKey: { [opex.key]: '9' }
+  }), 'admin budget write');
+  assert.equal(adminWrite.projectRow.v[opex.idx], 9);
+  const cleared = must(app.apiSetCategoryAccess({ access: { BUDGET: 'EDIT' } }), 'reset access');
+  assert.equal(cleared.access.BUDGET, undefined);
+  assert.equal(sheetCell(master, '_SYS_CATEGORY_ACCESS', 1, 1).v, 'Category');
+  assert.equal(sheetCell(master, '_SYS_CATEGORY_ACCESS', 2, 1).v, '');
+  assert.equal(sheetCell(master, '_SYS_CATEGORY_ACCESS', 2, 2).v, '');
+});
+
+check('opening the app creates the hidden category sheet when it is missing', () => {
+  const opened = loadApp(buildWorkbook({ withSystemSheets: true, projects: SAMPLE_PROJECTS }));
+  assert.equal(opened.master.sheets.some(item => item.name === '_SYS_CATEGORY_ACCESS'), false);
+  must(opened.app.apiBootstrap(), 'create category sheet');
+  const sheet = opened.master.sheets.find(item => item.name === '_SYS_CATEGORY_ACCESS');
+  assert.ok(sheet);
+  assert.equal(sheet.hidden, true);
+  assert.equal(sheetCell(opened.master, '_SYS_CATEGORY_ACCESS', 1, 1).v, 'Category');
+  assert.equal(sheetCell(opened.master, '_SYS_CATEGORY_ACCESS', 1, 2).v, 'Access');
+});
+
+check('category access is stored on a hidden sheet and old script properties are copied once', () => {
+  const moved = loadApp(buildWorkbook({ withSystemSheets: true, projects: SAMPLE_PROJECTS }));
+  moved.state.props.set('CAT_ACCESS_V1', JSON.stringify({ BUDGET: 'VIEW' }));
+  const boot = must(moved.app.apiBootstrap(), 'migrate category access');
+  assert.equal(boot.categoryAccess.BUDGET, 'VIEW');
+  assert.equal(moved.state.props.get('CAT_ACCESS_V1'), undefined);
+  assert.equal(sheetCell(moved.master, '_SYS_CATEGORY_ACCESS', 2, 1).v, 'BUDGET');
+  assert.equal(sheetCell(moved.master, '_SYS_CATEGORY_ACCESS', 2, 2).v, 'VIEW');
+  const sheet = moved.master.sheets.find(item => item.name === '_SYS_CATEGORY_ACCESS');
+  assert.equal(sheet.hidden, true);
+});
+
+check('without the Sheets service the page opens before the full read', () => {
+  const projects = [];
+  for (let i = 1; i <= 25; i++) {
+    projects.push([
+      'ES-' + String(i).padStart(4, '0'),
+      'Topic ' + i,
+      'ESA',
+      'ESA',
+      'Desc ' + i,
+      '2026-01-15',
+      false,
+      'Draft',
+      i
+    ]);
+  }
+  const deployed = loadApp(buildWorkbook({ withSystemSheets: true, projects }));
+  deployed.sandbox.Sheets = undefined;
+  const first = must(deployed.app.apiBootstrap(), 'deployment boot');
+  assert.equal(first.isLiveSynced, false);
+  assert.equal(first.initialTab.rows.length, 10);
+  assert.equal(first.initialTab.rows[0]._id, 'ES-0001');
+  const synced = must(deployed.app.apiSyncLiveState(), 'background full read');
+  assert.equal(synced.isLiveSynced, true);
+  assert.equal(synced.liveTab.rows.length, 25);
+  const again = must(deployed.app.apiBootstrap(), 'deployment cache');
+  assert.equal(again.initialTab._fromCache, true);
+  assert.equal(again.isLiveSynced, false);
+  assert.equal(again.initialTab.rows.length, 25);
 });
 
 console.log('Airbus sheet structure (test/fixtures/airbus-sheet-structure.csv, fictional topics)');
