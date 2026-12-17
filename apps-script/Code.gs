@@ -19,7 +19,8 @@ const APP_CONFIG = Object.freeze({
 
   SYS_SHEETS: {
     SNAPSHOTS: '_SYS_SNAPSHOTS',
-    USERS: '_SYS_USERS'
+    USERS: '_SYS_USERS',
+    CATEGORY_ACCESS: '_SYS_CATEGORY_ACCESS'
   },
 
   ROWS: {
@@ -31,7 +32,6 @@ const APP_CONFIG = Object.freeze({
   },
   DROPDOWN_SCAN_ROWS: 8,
   PREVIEW_ROWS: 10,
-  ROW_CHUNK_ROWS: 40,
   ROW_PROBE_SPAN: 2000,
 
   MILESTONES: [
@@ -55,7 +55,8 @@ const CACHE_KEYS = Object.freeze({
   LIVE_SCHEMA: 'LIVE_SCHEMA_V6_' + APP_CONFIG.MASTER_SPREADSHEET_ID,
   PROP_SCHEMA: 'PROP_SCHEMA_V6_' + APP_CONFIG.MASTER_SPREADSHEET_ID,
   LIVE_TAB: 'LIVE_TAB_V6_' + APP_CONFIG.MASTER_SPREADSHEET_ID,
-  LAST_WRITE_TS: 'LIVE_WRITE_TS_V6_' + APP_CONFIG.MASTER_SPREADSHEET_ID
+  LAST_WRITE_TS: 'LIVE_WRITE_TS_V6_' + APP_CONFIG.MASTER_SPREADSHEET_ID,
+  CATEGORY_ACCESS: 'CAT_ACCESS_SHEET_V6_' + APP_CONFIG.MASTER_SPREADSHEET_ID
 });
 
 function doGet() {
@@ -77,7 +78,7 @@ function include(filename) {
 // ============================================================================
 const CacheHelper = (() => {
   const CHUNK_SIZE = 42000;
-  const MAX_CHUNKS = 22;
+  const MAX_CHUNKS = 120;
   const PROP_CHUNK_SIZE = 7500;
   const MAX_PROP_CHUNKS = 14;
 
@@ -128,13 +129,18 @@ const CacheHelper = (() => {
       const metaRaw = cache.get(baseKey + '__META');
       if (!metaRaw) return null;
       const meta = JSON.parse(metaRaw);
-      const keys = [];
-      for (let i = 0; i < meta.chunks; i++) keys.push(baseKey + '__' + i);
-      const map = cache.getAll(keys);
+      if (!meta.chunks) return null;
       let fullStr = '';
-      for (let i = 0; i < meta.chunks; i++) {
-        if (map[baseKey + '__' + i] == null) return null;
-        fullStr += map[baseKey + '__' + i];
+      for (let start = 0; start < meta.chunks; start += 20) {
+        const keys = [];
+        const end = Math.min(meta.chunks, start + 20);
+        for (let i = start; i < end; i++) keys.push(baseKey + '__' + i);
+        const map = cache.getAll(keys);
+        for (let i = start; i < end; i++) {
+          const part = map[baseKey + '__' + i];
+          if (part == null) return null;
+          fullStr += part;
+        }
       }
       return JSON.parse(fullStr);
     } catch (_) {
@@ -145,14 +151,17 @@ const CacheHelper = (() => {
   function putJson(baseKey, dataObj, ttlSeconds) {
     try {
       const jsonStr = JSON.stringify(dataObj);
-      const totalChunks = Math.ceil(jsonStr.length / CHUNK_SIZE);
+      const totalChunks = Math.ceil(jsonStr.length / CHUNK_SIZE) || 1;
       if (totalChunks > MAX_CHUNKS) return false;
-      const entries = {};
+      const cache = CacheService.getScriptCache();
+      const ttl = ttlSeconds || APP_CONFIG.CACHE_TTL_SECONDS;
+      // Hide the previous value until every piece is stored. One putAll of the
+      // whole table is rejected once the pieces together pass the cache limit.
+      cache.put(baseKey + '__META', JSON.stringify({ chunks: 0, ts: Date.now() }), ttl);
       for (let i = 0; i < totalChunks; i++) {
-        entries[baseKey + '__' + i] = jsonStr.slice(i * CHUNK_SIZE, (i + 1) * CHUNK_SIZE);
+        cache.put(baseKey + '__' + i, jsonStr.slice(i * CHUNK_SIZE, (i + 1) * CHUNK_SIZE), ttl);
       }
-      entries[baseKey + '__META'] = JSON.stringify({ chunks: totalChunks, ts: Date.now() });
-      CacheService.getScriptCache().putAll(entries, ttlSeconds || APP_CONFIG.CACHE_TTL_SECONDS);
+      cache.put(baseKey + '__META', JSON.stringify({ chunks: totalChunks, ts: Date.now() }), ttl);
       return true;
     } catch (_) {
       return false;
@@ -254,6 +263,7 @@ const SysModule = (() => {
     }
     ensureSnapshotsSheet_(ss);
     ensureUsersSheet_(ss);
+    ensureCategoryAccessSheet_(ss);
     CacheHelper.putRaw(CACHE_KEYS.INIT_OK, '1', APP_CONFIG.CACHE_TTL_SECONDS);
     return ss;
   }
@@ -309,6 +319,16 @@ const SysModule = (() => {
       if (seed.length > 0) {
         sheet.getRange(2, 1, seed.length, headers.length).setValues(seed);
       }
+      sheet.hideSheet();
+    }
+    return sheet;
+  }
+
+  function ensureCategoryAccessSheet_(ss) {
+    let sheet = ss.getSheetByName(APP_CONFIG.SYS_SHEETS.CATEGORY_ACCESS);
+    if (!sheet) {
+      sheet = ss.insertSheet(APP_CONFIG.SYS_SHEETS.CATEGORY_ACCESS);
+      sheet.getRange(1, 1, 1, 3).setValues([['Category', 'Access', 'UpdatedAt']]).setFontWeight('bold');
       sheet.hideSheet();
     }
     return sheet;
@@ -838,6 +858,152 @@ const AuthModule = (() => {
     upsertUsers,
     deleteUser
   };
+})();
+
+const CategoryAccess = (() => {
+  const LEGACY_PROP = 'CAT_ACCESS_V1';
+
+  function normalizeMode(mode) {
+    const value = String(mode || '').trim().toUpperCase();
+    if (value === 'VIEW' || value === 'ADMIN') return value;
+    return 'EDIT';
+  }
+
+  function cleanMap(input) {
+    const clean = {};
+    const source = input && typeof input === 'object' && !Array.isArray(input) ? input : {};
+    Object.keys(source).forEach(title => {
+      const key = String(title || '').trim();
+      if (!key) return;
+      const mode = normalizeMode(source[title]);
+      if (mode !== 'EDIT') clean[key] = mode;
+    });
+    return clean;
+  }
+
+  function parseRows(rows) {
+    const clean = {};
+    (rows || []).forEach(row => {
+      const title = String((row && row[0]) || '').trim();
+      if (!title) return;
+      const mode = normalizeMode(row[1]);
+      if (mode !== 'EDIT') clean[title] = mode;
+    });
+    return clean;
+  }
+
+  function remember_(map) {
+    CacheHelper.putSmallJson(CACHE_KEYS.CATEGORY_ACCESS, { ready: true, map: map }, APP_CONFIG.META_CACHE_TTL_SECONDS);
+  }
+
+  function forgetLegacy_() {
+    try {
+      const props = PropertiesService.getScriptProperties();
+      if (props.getProperty(LEGACY_PROP) != null) props.deleteProperty(LEGACY_PROP);
+    } catch (_) {}
+  }
+
+  function readLegacy_() {
+    try {
+      const raw = PropertiesService.getScriptProperties().getProperty(LEGACY_PROP);
+      if (!raw) return {};
+      return cleanMap(JSON.parse(raw));
+    } catch (_) {
+      return {};
+    }
+  }
+
+  function readStored_() {
+    const title = APP_CONFIG.SYS_SHEETS.CATEGORY_ACCESS;
+    if (typeof Sheets !== 'undefined' && Sheets.Spreadsheets) {
+      try {
+        const ssId = APP_CONFIG.MASTER_SPREADSHEET_ID;
+        const ssMeta = Sheets.Spreadsheets.get(ssId, { fields: 'sheets(properties(title))' });
+        const found = ((ssMeta && ssMeta.sheets) || []).some(
+          s => s.properties && s.properties.title === title
+        );
+        if (!found) return null;
+        const quoted = "'" + title.replace(/'/g, "''") + "'!A2:B500";
+        const got = Sheets.Spreadsheets.Values.get(ssId, quoted, { valueRenderOption: 'FORMATTED_VALUE' });
+        return parseRows((got && got.values) || []);
+      } catch (err) {
+        console.warn('[CategoryAccess sheet]', err);
+      }
+    }
+    const ss = SysModule.ensureInitialized(true);
+    const sheet = ss.getSheetByName(title);
+    if (!sheet) return null;
+    return readSheet_(sheet);
+  }
+
+  function readSheet_(sheet) {
+    const last = sheet.getLastRow();
+    if (last < 2) return {};
+    return parseRows(sheet.getRange(2, 1, last - 1, 2).getValues());
+  }
+
+  function readMap() {
+    const cached = CacheHelper.getSmallJson(CACHE_KEYS.CATEGORY_ACCESS);
+    if (cached && cached.ready && cached.map && typeof cached.map === 'object' && !Array.isArray(cached.map)) {
+      return cached.map;
+    }
+
+    let stored = readStored_();
+    if (stored === null) {
+      const ss = SysModule.ensureInitialized(true);
+      const sheet = ss.getSheetByName(APP_CONFIG.SYS_SHEETS.CATEGORY_ACCESS);
+      stored = sheet ? readSheet_(sheet) : {};
+    }
+    const legacy = readLegacy_();
+    if (stored && Object.keys(stored).length) {
+      forgetLegacy_();
+      remember_(stored);
+      return stored;
+    }
+    if (Object.keys(legacy).length) return writeMap(legacy);
+    const empty = stored || {};
+    remember_(empty);
+    return empty;
+  }
+
+  function writeMap(input) {
+    const clean = cleanMap(input);
+    const ss = SysModule.ensureInitialized(true);
+    const sheet = ss.getSheetByName(APP_CONFIG.SYS_SHEETS.CATEGORY_ACCESS);
+    const nowIso = new Date().toISOString();
+    const rows = Object.keys(clean).map(title => [title, clean[title], nowIso]);
+    const last = sheet.getLastRow();
+    const height = Math.max(last - 1, rows.length);
+    if (height > 0) {
+      const block = [];
+      for (let i = 0; i < height; i++) block.push(rows[i] || ['', '', '']);
+      sheet.getRange(2, 1, height, 3).setValues(block);
+    }
+    forgetLegacy_();
+    remember_(clean);
+    return clean;
+  }
+
+  function modeFor(title, map) {
+    const src = map || readMap();
+    return normalizeMode(src[String(title || '').trim()]);
+  }
+
+  function canEdit(user, title, map) {
+    const mode = modeFor(title, map);
+    if (mode === 'VIEW') return false;
+    if (mode === 'ADMIN') return Boolean(user && (user.isAdmin || user.role === 'ADMIN'));
+    return true;
+  }
+
+  function assertCanEdit(user, col, map) {
+    if (!col || canEdit(user, col.catL1, map)) return;
+    const label = col.catL1 || 'Untitled';
+    if (modeFor(col.catL1, map) === 'VIEW') throw new Error('Category "' + label + '" is view only.');
+    throw new Error('Category "' + label + '" can only be edited by an administrator.');
+  }
+
+  return { readMap, writeMap, modeFor, canEdit, assertCanEdit };
 })();
 
 // ============================================================================
@@ -1477,6 +1643,8 @@ const SnapshotModule = (() => {
           if (sysSnapCopy) copiedSS.deleteSheet(sysSnapCopy);
           const sysUsersCopy = copiedSS.getSheetByName(APP_CONFIG.SYS_SHEETS.USERS);
           if (sysUsersCopy) copiedSS.deleteSheet(sysUsersCopy);
+          const sysAccessCopy = copiedSS.getSheetByName(APP_CONFIG.SYS_SHEETS.CATEGORY_ACCESS);
+          if (sysAccessCopy) copiedSS.deleteSheet(sysAccessCopy);
 
           SpreadsheetApp.flush();
         } catch (copyErr) {
@@ -2261,7 +2429,11 @@ const ProjectModule = (() => {
         }
       }
 
-      const fastBundle = FastSheetReader.fetchMasterBundle({ forceSchema });
+      const previewOnly = Boolean(opts && opts.previewOnly);
+      const fastBundle = FastSheetReader.fetchMasterBundle({
+        forceSchema,
+        previewRows: previewOnly ? APP_CONFIG.PREVIEW_ROWS : 0
+      });
       if (fastBundle && fastBundle.liveTab) {
         return fastBundle.liveTab;
       }
@@ -2271,21 +2443,27 @@ const ProjectModule = (() => {
       const liveSheet = SysModule.resolveMainSheet(ssMaster);
       if (!liveSheet) throw new Error('Sheet "' + APP_CONFIG.MAIN_SHEET_NAME + '" not found.');
 
-      let dataset = readSheetDataset_(liveSheet, false, ssMaster.getSpreadsheetTimeZone(), { forceSchema });
-      const lastWriteTs = Number(CacheHelper.getRaw(CACHE_KEYS.LAST_WRITE_TS) || 0);
-      if (lastWriteTs > readStartTs) {
-        dataset = readSheetDataset_(liveSheet, false, ssMaster.getSpreadsheetTimeZone(), { forceSchema: false });
+      const readOpts = {
+        forceSchema,
+        maxDataRows: previewOnly ? APP_CONFIG.PREVIEW_ROWS : 0
+      };
+      let dataset = readSheetDataset_(liveSheet, false, ssMaster.getSpreadsheetTimeZone(), readOpts);
+      if (!previewOnly) {
+        const lastWriteTs = Number(CacheHelper.getRaw(CACHE_KEYS.LAST_WRITE_TS) || 0);
+        if (lastWriteTs > readStartTs) {
+          dataset = readSheetDataset_(liveSheet, false, ssMaster.getSpreadsheetTimeZone(), { forceSchema: false });
+        }
+        const nowTs = Date.now();
+        CacheHelper.putJson(CACHE_KEYS.LIVE_TAB, { ...dataset, _cachedAt: nowTs }, APP_CONFIG.LIVE_CACHE_TTL_SECONDS);
+        dataset._cachedAt = nowTs;
       }
-
-      const nowTs = Date.now();
-      CacheHelper.putJson(CACHE_KEYS.LIVE_TAB, { ...dataset, _cachedAt: nowTs }, APP_CONFIG.LIVE_CACHE_TTL_SECONDS);
 
       return {
         tabId: 'PROJECTS',
         isReadOnlyTab: false,
         snapshotInfo: null,
         _fromCache: false,
-        _cachedAt: nowTs,
+        _cachedAt: dataset._cachedAt || Date.now(),
         ...dataset
       };
     }
@@ -2338,9 +2516,12 @@ const ProjectModule = (() => {
     const formatDateFast = makeDateFormatter_(tz);
     const lastCol = sheet.getLastColumn();
     const maxSheetRow = sheet.getLastRow();
+    const maxDataRows = Math.max(0, Number(opts && opts.maxDataRows) || 0);
 
     let actualLastRow = maxSheetRow;
-    if (maxSheetRow > APP_CONFIG.ROWS.DATA_START + 50) {
+    if (maxDataRows > 0) {
+      actualLastRow = Math.min(maxSheetRow, APP_CONFIG.ROWS.DATA_START + maxDataRows - 1);
+    } else if (maxSheetRow > APP_CONFIG.ROWS.DATA_START + 50) {
       const checkCols = Math.min(5, lastCol);
       const idNameProbe = sheet
         .getRange(APP_CONFIG.ROWS.DATA_START, 1, maxSheetRow - APP_CONFIG.ROWS.DATA_START + 1, checkCols)
@@ -2524,6 +2705,7 @@ const ProjectModule = (() => {
       if (!sheet) throw new Error('Sheet "' + APP_CONFIG.MAIN_SHEET_NAME + '" not found.');
 
       const { schema, headerSig } = SchemaModule.extractSchema(sheet, false);
+      const categoryAccess = CategoryAccess.readMap();
 
       if (payload.expectedHeaderSig && payload.expectedHeaderSig !== headerSig) {
         CacheHelper.remove(CACHE_KEYS.LIVE_TAB);
@@ -2604,7 +2786,10 @@ const ProjectModule = (() => {
           if (col.isPrimaryKey || (rowFormulas[c] && rowFormulas[c].charAt(0) === '=')) continue;
           if (Object.prototype.hasOwnProperty.call(valuesByKey, col.key)) {
             const parsed = parseInputForSheet_(valuesByKey[col.key], col);
-            if (parsed !== '') changes.push({ colIdx: c, value: parsed });
+            if (parsed !== '') {
+              CategoryAccess.assertCanEdit(effectiveUser, col, categoryAccess);
+              changes.push({ colIdx: c, value: parsed });
+            }
           }
         }
 
@@ -2689,6 +2874,7 @@ const ProjectModule = (() => {
         const newSerialized = serializeCellValue_(newParsed, col, formatDateFast);
 
         if (String(sheetCurrentSerialized) === String(newSerialized)) continue;
+        CategoryAccess.assertCanEdit(effectiveUser, col, categoryAccess);
 
         if (baseValuesByKey && Object.prototype.hasOwnProperty.call(baseValuesByKey, col.key)) {
           const expectedBase = baseValuesByKey[col.key] == null ? '' : String(baseValuesByKey[col.key]);
@@ -2864,6 +3050,7 @@ function apiBootstrap() {
           realUser: auth.realUser,
           demoOverride: auth.demoOverride,
           milestones: cachedMeta.milestones,
+          categoryAccess: CategoryAccess.readMap(),
           initialTab: {
             tabId: 'PROJECTS',
             isReadOnlyTab: false,
@@ -2906,6 +3093,7 @@ function apiBootstrap() {
           realUser: auth.realUser,
           demoOverride: auth.demoOverride,
           milestones: fastBundle.meta.milestones,
+          categoryAccess: CategoryAccess.readMap(),
           initialTab: fastBundle.liveTab,
           isLiveSynced: previewDone,
           appInfo: {
@@ -2918,14 +3106,17 @@ function apiBootstrap() {
       };
     }
 
-    // 3. Fallback path (first initialization of hidden system sheets via SpreadsheetApp)
+    // 3. Sheets API unavailable. A full SpreadsheetApp read here is what keeps the
+    // loader up on a versioned deployment. Return the first rows and let the
+    // client finish the read behind the orange bar, same as a cache hit.
     const ss = SysModule.ensureInitialized(true);
     const meta = SysModule.getSystemMeta(true, ss);
     const auth = AuthModule.getAuthContext(ss, meta.users);
     const initialTab = ProjectModule.getTabPayload('PROJECTS', auth.effectiveUser, {
       ss,
       milestones: meta.milestones,
-      forceRefresh: true
+      forceRefresh: true,
+      previewOnly: true
     });
 
     return {
@@ -2935,8 +3126,9 @@ function apiBootstrap() {
         realUser: auth.realUser,
         demoOverride: auth.demoOverride,
         milestones: meta.milestones,
+        categoryAccess: CategoryAccess.readMap(),
         initialTab,
-        isLiveSynced: true,
+        isLiveSynced: false,
         appInfo: {
           spreadsheetTitle: meta.spreadsheetTitle,
           mainSheetName: meta.mainSheetName || APP_CONFIG.MAIN_SHEET_NAME,
@@ -2981,7 +3173,7 @@ function apiLoadMoreRows(opts) {
 
     const meta = CacheHelper.getSmallJson(CACHE_KEYS.SYS_META);
     const sheetName = (meta && meta.mainSheetName) || APP_CONFIG.MAIN_SHEET_NAME;
-    const endRow = Math.min(lastSheetRow, startRow + APP_CONFIG.ROW_CHUNK_ROWS - 1);
+    const endRow = lastSheetRow;
     const windowRows = FastSheetReader.fetchRowWindow(sheetName, cached.schema, startRow, endRow);
     if (!windowRows) throw new Error('Sheets API is not available.');
 
@@ -3036,6 +3228,7 @@ function apiSyncLiveState(opts) {
           realUser: auth.realUser,
           demoOverride: auth.demoOverride,
           milestones: fastBundle.meta.milestones,
+          categoryAccess: CategoryAccess.readMap(),
           liveTab: fastBundle.liveTab,
           isLiveSynced: true,
           appInfo: {
@@ -3065,6 +3258,7 @@ function apiSyncLiveState(opts) {
         realUser: auth.realUser,
         demoOverride: auth.demoOverride,
         milestones: meta.milestones,
+        categoryAccess: CategoryAccess.readMap(),
         liveTab,
         isLiveSynced: true,
         appInfo: {
@@ -3194,6 +3388,18 @@ function apiAdminUsersAction(userPayload) {
     return { ok: true, data: { users, message } };
   } catch (err) {
     console.error('[apiAdminUsersAction]', err);
+    return { ok: false, error: err.message || String(err) };
+  }
+}
+
+function apiSetCategoryAccess(payload) {
+  try {
+    const auth = AuthModule.getAuthContext();
+    AuthModule.requireEffectiveAdmin(auth.effectiveUser);
+    const access = CategoryAccess.writeMap(payload && payload.access);
+    return { ok: true, data: { access: access, message: 'Category access saved.' } };
+  } catch (err) {
+    console.error('[apiSetCategoryAccess]', err);
     return { ok: false, error: err.message || String(err) };
   }
 }
@@ -3436,6 +3642,10 @@ function onEdit(e) {
 
   if (sName === APP_CONFIG.SYS_SHEETS.USERS || sName === APP_CONFIG.SYS_SHEETS.SNAPSHOTS) {
     SysModule.invalidateSystemMeta();
+    return;
+  }
+  if (sName === APP_CONFIG.SYS_SHEETS.CATEGORY_ACCESS) {
+    CacheHelper.removeSmall(CACHE_KEYS.CATEGORY_ACCESS);
     return;
   }
 
