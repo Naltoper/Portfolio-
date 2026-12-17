@@ -1183,15 +1183,21 @@ check('the BUDGET tab is never taken for the master tab, even when it comes firs
   assert.deepEqual(plain(opened.initialTab.missingRoles), []);
 });
 
-check('topic edits, creation and freezing leave the BUDGET tab as it was', () => {
-  assert.deepEqual(budgetCells(airbus.master), budgetCells(buildAirbusWorkbook()));
+const budgetAfterCreate = () => {
+  const cells = budgetCells(buildAirbusWorkbook());
+  cells.push(['ES-0005', ...new Array(11).fill('')]);
+  return cells;
+};
+
+check('topic edits and freezing keep the BUDGET lines; creating ES-0005 appended one blank line for it', () => {
+  assert.deepEqual(budgetCells(airbus.master), budgetAfterCreate());
   const op = airbus.app.apiAdminMilestoneAction({ milestoneId: 'OP', action: 'LOCK' });
   assert.equal(op.ok, true);
   const snapshotIds = [...airbus.state.workbooks.values()].filter(book => book !== airbus.master);
   assert.equal(snapshotIds.length, 1);
   const copy = snapshotIds[0];
   assert.deepEqual(copy.sheets.map(sheet => sheet.name), [MAIN, 'BUDGET']);
-  assert.deepEqual(budgetCells(copy), budgetCells(buildAirbusWorkbook()));
+  assert.deepEqual(budgetCells(copy), budgetAfterCreate());
   const masterBudget = airbus.master.sheets.find(item => item.name === 'BUDGET');
   assert.ok(masterBudget.cells[4][8].dv, 'the master BUDGET tab keeps its dropdowns');
 });

@@ -308,6 +308,9 @@ export function createRuntime(files, options = {}) {
         sheet.cells.splice(afterRow, 0, []);
         sheet.maxRows += 1;
       },
+      insertRowsAfter(afterRow, howMany) {
+        for (let i = 0; i < howMany; i++) api.insertRowAfter(afterRow);
+      },
       deleteRow(row) {
         if (row >= 1 && row <= sheet.cells.length) sheet.cells.splice(row - 1, 1);
       },
