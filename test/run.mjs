@@ -7,7 +7,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import vm from 'node:vm';
 import { fileURLToPath } from 'node:url';
-import { buildAirbusWorkbook, buildWorkbook, buildShiftedTopicWorkbook, createRuntime, readAirbusStructure, SAMPLE_PROJECTS, validationList } from './gas-runtime.mjs';
+import { buildAirbusWorkbook, buildWorkbook, readAirbusBudgetTab, buildShiftedTopicWorkbook, createRuntime, readAirbusStructure, SAMPLE_PROJECTS, validationList } from './gas-runtime.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const appDir = path.join(root, 'apps-script');
@@ -1023,6 +1023,69 @@ check('the live sync on the Airbus layout returns the edited and created topics'
   assert.equal(live.liveTab.rows.length, 5);
   assert.ok(live.liveTab.rows.some(row => row.v[2] === 'Hangar planning tool support'));
   assert.ok(live.liveTab.rows.some(row => row._id === 'ES-0005' && row.v[1] === 'Operational'));
+});
+
+const budgetCsv = readAirbusBudgetTab();
+const budgetCells = workbook => {
+  const sheet = workbook.sheets.find(item => item.name === 'BUDGET');
+  assert.ok(sheet, 'BUDGET tab missing');
+  return plain(sheet.cells.map(line => (line || []).map(cell => (cell.v instanceof Date ? cell.v.toISOString() : cell.v))));
+};
+
+check('the BUDGET fixture keeps the four header rows of the Airbus tab', () => {
+  for (const line of [budgetCsv.top, budgetCsv.title, budgetCsv.groups, budgetCsv.headers]) {
+    assert.equal(line.length, 12);
+  }
+  assert.equal(budgetCsv.title[0], 'BUDGET');
+  assert.equal(budgetCsv.groups[1], 'Budget');
+  assert.equal(budgetCsv.groups[8], 'Funding');
+  assert.deepEqual(budgetCsv.headers, [
+    'Topic ID S&S', '2026', '2027', '2028', '2029', '2030', '2031', '2032',
+    'Forum', 'Funding\nLevel 1 \u00A0', 'Funding\nLevel 2', 'WBS elements'
+  ]);
+});
+
+check('every BUDGET line points at a topic of the master tab, with values from its lists', () => {
+  const ids = new Set(airbusCsv.topics.map(row => row[0]));
+  const forums = choiceList(column(airbusCols, 'Forum').options);
+  const level1 = choiceList(column(airbusCols, 'Funding Level 1').options);
+  const level2 = choiceList(column(airbusCols, 'Funding Level 2').options);
+  assert.ok(budgetCsv.lines.length >= ids.size);
+  assert.ok(budgetCsv.lines.filter(line => line[0] === 'ES-0001').length > 1, 'one topic has several funding lines');
+  for (const line of budgetCsv.lines) {
+    assert.equal(line.length, 12);
+    assert.ok(ids.has(line[0]), line[0]);
+    assert.ok(forums.includes(line[8]), line[8]);
+    assert.ok(level1.includes(line[9]), line[9]);
+    assert.ok(level2.includes(line[10]), line[10]);
+  }
+});
+
+check('the BUDGET tab is never taken for the master tab, even when it comes first', () => {
+  const book = buildAirbusWorkbook();
+  const budget = book.sheets.find(item => item.name === 'BUDGET');
+  book.sheets.splice(book.sheets.indexOf(budget), 1);
+  book.sheets.unshift(budget);
+  book.sheets.find(item => item.name === MAIN).sheetId = 999;
+  const moved = loadApp(book);
+  const opened = must(moved.app.apiBootstrap(), 'budget first');
+  assert.equal(opened.appInfo.mainSheetName, MAIN);
+  assert.equal(opened.initialTab.schema.length, 139);
+  assert.equal(opened.initialTab.rows.length, 4);
+  assert.deepEqual(plain(opened.initialTab.missingRoles), []);
+});
+
+check('topic edits, creation and freezing leave the BUDGET tab as it was', () => {
+  assert.deepEqual(budgetCells(airbus.master), budgetCells(buildAirbusWorkbook()));
+  const op = airbus.app.apiAdminMilestoneAction({ milestoneId: 'OP', action: 'LOCK' });
+  assert.equal(op.ok, true);
+  const snapshotIds = [...airbus.state.workbooks.values()].filter(book => book !== airbus.master);
+  assert.equal(snapshotIds.length, 1);
+  const copy = snapshotIds[0];
+  assert.deepEqual(copy.sheets.map(sheet => sheet.name), [MAIN, 'BUDGET']);
+  assert.deepEqual(budgetCells(copy), budgetCells(buildAirbusWorkbook()));
+  const masterBudget = airbus.master.sheets.find(item => item.name === 'BUDGET');
+  assert.ok(masterBudget.cells[4][8].dv, 'the master BUDGET tab keeps its dropdowns');
 });
 
 console.log(process.exitCode ? 'Stopped on the first failed check.' : passed + ' checks passed.');

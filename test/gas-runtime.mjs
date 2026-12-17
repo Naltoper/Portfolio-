@@ -982,6 +982,17 @@ export function buildShiftedTopicWorkbook() {
  */
 export const AIRBUS_STRUCTURE_CSV = path.join(path.dirname(fileURLToPath(import.meta.url)), 'fixtures', 'airbus-sheet-structure.csv');
 
+/**
+ * The BUDGET tab of the same spreadsheet, from test/fixtures/airbus-budget-tab.csv.
+ * Rows 1 to 4 are the tab's own header rows; the rows below are fictional, one
+ * per funding line, so a topic can appear more than once. The app does not read
+ * this tab: it sits in the stand-in so the tests see the workbook as it is.
+ * Merges follow the blocks of rows 2 and 3, and Forum and the two Funding
+ * columns carry the same dropdowns as on the master tab. Both are assumed.
+ */
+export const AIRBUS_BUDGET_CSV = path.join(path.dirname(fileURLToPath(import.meta.url)), 'fixtures', 'airbus-budget-tab.csv');
+export const AIRBUS_BUDGET_SHEET_ID = 2001;
+
 export function parseCsv(text) {
   const rows = [];
   let row = [];
@@ -1107,7 +1118,38 @@ export function readAirbusStructure() {
   };
 }
 
-export function buildAirbusWorkbook({ withSystemSheets = true, topics } = {}) {
+export function readAirbusBudgetTab() {
+  const rows = parseCsv(fs.readFileSync(AIRBUS_BUDGET_CSV, 'utf8'));
+  return {
+    top: rows[0],
+    title: rows[1],
+    groups: rows[2],
+    headers: rows[3],
+    lines: rows.slice(4).filter(row => row.some(value => value !== ''))
+  };
+}
+
+function buildAirbusBudgetSheet(workbook) {
+  const tab = readAirbusBudgetTab();
+  const sheet = {
+    workbook,
+    name: 'BUDGET',
+    sheetId: AIRBUS_BUDGET_SHEET_ID,
+    hidden: false,
+    maxRows: 1000,
+    cells: [],
+    merges: blockMerges(tab.title, 1, null).concat(blockMerges(tab.groups, 2, null))
+  };
+  [tab.top, tab.title, tab.groups, tab.headers].forEach((line, i) => putPlainRow(sheet, i + 1, line.slice()));
+  const labels = tab.headers.map(cleanHeader);
+  const rules = labels.map(label => (AIRBUS_LISTS[label] ? validationList(AIRBUS_LISTS[label]) : null));
+  tab.lines.forEach((values, index) => {
+    sheet.cells[4 + index] = values.map((text, c) => ({ v: airbusCellValue(text), f: '', dv: rules[c] }));
+  });
+  return sheet;
+}
+
+export function buildAirbusWorkbook({ withSystemSheets = true, topics, withBudgetTab = true } = {}) {
   const structure = readAirbusStructure();
   const width = structure.headers.length;
   const workbook = {
@@ -1160,6 +1202,7 @@ export function buildAirbusWorkbook({ withSystemSheets = true, topics } = {}) {
     main.cells[4] = labels.map((_label, c) => ({ v: '', f: '', dv: rules[c] }));
   }
   workbook.sheets.push(main);
+  if (withBudgetTab) workbook.sheets.push(buildAirbusBudgetSheet(workbook));
 
   if (withSystemSheets) {
     const seq = dataRows.reduce((max, row) => {
