@@ -1,0 +1,46 @@
+# Tâches du projet S&S Portfolio Manager
+
+Statuts : **Terminé** ou **Non fait**.
+
+## Chargement et réactivité
+
+| Tâche | Statut |
+| --- | --- |
+| Fusionner la branche `cursor/table-edit-save-2859` (enregistrement dans le tableau, droits par catégorie) | Terminé |
+| Afficher 10 topics à l'ouverture, puis charger le reste par paquets de 1 000 lignes | Terminé |
+| Lecture seule pendant le chargement (bandeau orange, « + Add Topic » grisé) | Terminé |
+| Mettre en cache les paquets de 1 000 lignes pour que l'ouverture suivante se fasse en un appel | Terminé |
+| Lire les listes déroulantes alimentées par une plage en un seul appel | Terminé |
+| Précharger en arrière-plan les onglets de jalons déverrouillés | Terminé |
+| Écrire le cache en moins d'appels (aujourd'hui un appel par morceau) | Non fait |
+
+## Onglet BUDGET
+
+| Tâche | Statut |
+| --- | --- |
+| Ajouter la structure de l'onglet BUDGET aux tests, avec des données fictives | Terminé |
+| Lire l'onglet BUDGET en arrière-plan au démarrage | Terminé |
+| Afficher les lignes BUDGET dans la fiche topic, comme une catégorie avec ses sous-catégories | Terminé |
+| Modifier les lignes BUDGET et en ajouter depuis la fiche topic | Terminé |
+| Bouton dans le tableau pour déplier les lignes BUDGET d'un topic | Terminé |
+| À la création d'un topic, une ligne par Forum, avec le Forum verrouillé | Terminé |
+| Lignes ajoutées : Forum au choix, obligatoire | Terminé |
+| Refuser une modification qui laisserait un Forum du topic sans ligne | Terminé |
+| Ne plus copier les bordures (contours noirs) sur les lignes BUDGET ajoutées | Terminé |
+| Ajouter les Forums manquants aux topics déjà existants | Non fait |
+
+## Onglet principal
+
+| Tâche | Statut |
+| --- | --- |
+| Ne plus copier les bordures de la dernière ligne quand on crée un topic | Non fait |
+| Vérifier l'affichage de la colonne C3 Business Value (montrée en zone de texte) | Non fait |
+
+## Tests et mise en production
+
+| Tâche | Statut |
+| --- | --- |
+| Tests locaux : chargement par 1 000, lecture, enregistrement et refus sur BUDGET, une ligne par Forum | Terminé |
+| Documenter l'onglet BUDGET et le chargement dans le README | Terminé |
+| Coller `Code.gs`, `Index.html` et `Styles.html` dans l'Apps Script Airbus et publier une nouvelle version | Non fait |
+| Tester sur le vrai Google Sheet Airbus (création, lignes BUDGET, contours, droits) | Non fait |
