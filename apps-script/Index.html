@@ -410,6 +410,7 @@
       prefetchTimer: 0,
       budget: { status: 'idle', data: null, byId: new Map(), error: '', seq: 0, writeGen: 0, fresh: false, promise: null },
       budgetOpen: new Set(),
+      budgetPending: {},
       user: null,
       realUser: null,
       demoOverride: null,
@@ -479,6 +480,10 @@
         body.addEventListener('input', onTableGridEdit);
         body.addEventListener('change', onTableGridEdit);
         body.addEventListener('focusout', onTableGridFocusOut);
+        body.addEventListener('focusin', onBudgetInlineFocusIn);
+        body.addEventListener('focusout', onBudgetInlineFocusOut);
+        body.addEventListener('keydown', onBudgetInlineKeyDown);
+        body.addEventListener('change', onBudgetInlineChange);
       }
       const scroller = document.querySelector('.table-scroll');
       if (scroller && !scroller.dataset.gridWindow) {
@@ -487,7 +492,7 @@
       }
     })();
     window.addEventListener('beforeunload', (e) => {
-      const pending = typeof gridPendingEntries === 'function' && gridPendingEntries().length;
+      const pending = typeof tablePendingCount === 'function' && tablePendingCount();
       if (pending || (typeof STATE !== 'undefined' && STATE.sheetWrites > 0)) {
         e.preventDefault();
         e.returnValue = '';
@@ -2347,7 +2352,7 @@
         showToast('Table editing unlocks when Master Sheet verification finishes.', 'info');
         return;
       }
-      if (STATE.gridEdit && gridPendingEntries().length) {
+      if (STATE.gridEdit && tablePendingCount()) {
         showToast('Save or discard the table edits before leaving. They are not on the sheet yet.', 'info', 6000);
         return;
       }
@@ -2503,6 +2508,7 @@
     }
 
     function commitActiveGridInput(paint) {
+      commitActiveBudgetCell();
       const el = document.activeElement;
       if (!el || !el.classList || !el.classList.contains('grid-input')) return;
       const staged = stageGridInput(el, { announce: true });
@@ -2519,7 +2525,7 @@
 
     function blockIfUnsavedGridEdits() {
       commitActiveGridInput(false);
-      if (!gridPendingEntries().length) return false;
+      if (!tablePendingCount()) return false;
       showToast('Save or discard the table edits first. They are not on the sheet yet.', 'info', 6000);
       return true;
     }
@@ -2530,7 +2536,7 @@
     }
 
     function refreshGridEditChrome() {
-      const count = gridPendingEntries().length;
+      const count = tablePendingCount();
       const saving = Boolean(STATE.gridSaving);
       const sig = (STATE.gridEdit ? '1' : '0') + (saving ? 's' : 'e') + count + (STATE.gridSavedFlash ? 'f' : '');
       if (sig === STATE.gridChromeSig) return;
@@ -2806,6 +2812,7 @@
         if (col && col.is3DigitKey) row._3d = String(pending.base || '').trim().toUpperCase();
       });
       STATE.gridPending = {};
+      STATE.budgetPending = {};
       STATE.gridSavedFlash = false;
       applyFiltersAndRender();
       showToast('Table edits discarded.', 'info');
@@ -2898,6 +2905,7 @@
     }
 
     function saveGridEdits() {
+      commitActiveBudgetCell();
       const active = document.activeElement;
       if (active && active.classList && active.classList.contains('grid-input')) {
         stageGridInput(active, { paint: false, announce: true, toastEmpty: false });
@@ -2906,7 +2914,7 @@
       if (!payload) return;
       const schema = payload.schema || [];
       const keys = gridPendingEntries();
-      if (!keys.length) {
+      if (!keys.length && !budgetPendingKeys().length) {
         showToast('No edits to save.', 'info');
         return;
       }
@@ -2931,20 +2939,28 @@
       }
 
       const groups = Array.from(byRow.values());
-      if (!groups.length) return;
+      const budgetJobs = budgetReady() ? takeBudgetPending() : [];
+      if (!groups.length && !budgetJobs.length) return;
       groups.forEach(group => {
         group.edits.forEach(edit => {
           edit.row = group.row;
           delete STATE.gridPending[edit.key];
         });
       });
+      const budgetSig = budgetJobs.length ? STATE.budget.data.headerSig : '';
+      const budgetBefore = budgetJobs.map(entry => applyOptimisticBudget(entry.projectId, entry.lines));
       STATE.gridEdit = false;
       STATE.gridSavedFlash = false;
       applyFiltersAndRender();
-      const job = { groups: groups };
-      if (!STATE.sheetJobs) STATE.sheetJobs = [];
-      STATE.sheetJobs.push(job);
-      enqueueSheetWrite(() => persistGridGroups(payload, groups, job));
+      if (groups.length) {
+        const job = { groups: groups };
+        if (!STATE.sheetJobs) STATE.sheetJobs = [];
+        STATE.sheetJobs.push(job);
+        enqueueSheetWrite(() => persistGridGroups(payload, groups, job));
+      }
+      budgetJobs.forEach((entry, i) => {
+        enqueueSheetWrite(() => persistBudgetWrite(entry.projectId, entry.lines, budgetSig, budgetBefore[i]));
+      });
     }
 
     async function persistGridGroups(payload, groups, job) {
@@ -3992,7 +4008,7 @@
       return '<input type="text" class="f-control budget-input" ' + attrs + ' value="' + escAttr(str) + '">';
     }
 
-    function budgetRowsHtml(data, lines, editable, showRow) {
+    function budgetRowsHtml(data, lines, editable, showRow, inlineKey) {
       const cols = budgetViewColumns(data);
       return lines.map((line, li) => {
         const label = line.row ? String(line.row) : (line.locked ? 'Saving…' : 'New');
@@ -4006,6 +4022,9 @@
           const canCell = editable && !line.locked && !formula && !fixed && canUserEditCategory(col.catL1);
           const cls = ((col.type === 'number' ? 'num' : '') + (formula ? ' is-formula' : '') + (fixed && editable ? ' is-fixed-type' : '')).trim();
           const tip = formula ? 'Sheet formula' : (fixed && editable ? 'One line per ' + col.label.toLowerCase() + ': this line keeps its ' + col.label.toLowerCase() : '');
+          if (inlineKey && line.row && !line.locked && !formula && !fixed && col.type !== 'checkbox' && canUserEditCategory(col.catL1)) {
+            return budgetInlineCell(col, val, line, cls, inlineKey);
+          }
           return '<td' + (cls ? ' class="' + cls + '"' : '') + (tip ? ' title="' + escAttr(tip) + '"' : '') + '>' +
             (canCell ? budgetControl(col, val, li) : budgetPlain(col, val)) + '</td>';
         }).join('');
@@ -4015,10 +4034,11 @@
     }
 
     // compact: the fold-out under a table row, without the sheet row number.
-    function budgetTableHtml(data, lines, editable, compact) {
+    // inlineKey: the fold-out of that topic in Edit table mode, edited in place.
+    function budgetTableHtml(data, lines, editable, compact, inlineKey) {
       return '<div class="budget-table-wrap"><table class="budget-table' + (compact ? ' is-compact' : '') + '">' +
         budgetHeadHtml(budgetViewColumns(data), !compact) +
-        '<tbody>' + budgetRowsHtml(data, lines, editable, !compact) + '</tbody></table></div>';
+        '<tbody>' + budgetRowsHtml(data, lines, editable, !compact, inlineKey || '') + '</tbody></table></div>';
     }
 
     function budgetStatusNote() {
@@ -4313,6 +4333,178 @@
       }
     }
 
+    // ---- Edit table mode: the fold-out cells are edited in place, look unchanged,
+    //      and are written with the table's "Save to sheet" -----------------------
+    function budgetPendingKey(projectId, row, c) {
+      return budgetKey(projectId) + '|' + row + '|' + c;
+    }
+
+    function budgetPendingKeys() {
+      return Object.keys(STATE.budgetPending || {});
+    }
+
+    function tablePendingCount() {
+      return gridPendingEntries().length + budgetPendingKeys().length;
+    }
+
+    function budgetFoldoutEditable(key) {
+      if (!STATE.gridEdit || !budgetReady() || !isLiveWriteUnlocked()) return false;
+      const item = (STATE.filteredRows || []).find(entry => budgetKey(entry.row._id) === key);
+      return Boolean(item && itemCanGridEdit(item, STATE.gridRenderCtx));
+    }
+
+    // The topic's lines, with the first line of each forum fixed and the staged edits shown.
+    function budgetFoldoutLines(key) {
+      const data = STATE.budget.data;
+      const lines = markFixedTypes(data, budgetLinesFor(key).map(budgetLineFromSheet));
+      lines.forEach(line => {
+        if (!line.row) return;
+        data.columns.forEach(col => {
+          const pending = STATE.budgetPending[budgetPendingKey(key, line.row, col.idx)];
+          if (pending) line.values[col.idx] = pending.value;
+        });
+      });
+      return lines;
+    }
+
+    function budgetInlineCell(col, val, line, cls, key) {
+      const pkey = budgetPendingKey(key, line.row, col.idx);
+      const classes = ((cls ? cls + ' ' : '') + 'budget-inline' + (STATE.budgetPending[pkey] ? ' is-dirty' : '')).trim();
+      const label = ' aria-label="' + escAttr(col.label) + '" data-bkey="' + escAttr(pkey) + '"';
+      if (col.type === 'select' && col.options && col.options.length) {
+        const str = val == null ? '' : String(val);
+        const opts = ['<option value="">—</option>'].concat(col.options.map(o =>
+          '<option value="' + escAttr(o) + '"' + (o === str ? ' selected' : '') + '>' + escHtml(o) + '</option>'
+        ));
+        if (str && col.options.indexOf(str) === -1) opts.push('<option value="' + escAttr(str) + '" selected>' + escHtml(str) + '</option>');
+        return '<td class="' + classes + ' is-select">' + budgetPlain(col, val) +
+          '<select class="budget-inline-select"' + label + '>' + opts.join('') + '</select></td>';
+      }
+      return '<td class="' + classes + '" contenteditable="plaintext-only" spellcheck="false"' + label + '>' + budgetPlain(col, val) + '</td>';
+    }
+
+    function budgetPendingParts(pkey) {
+      const parts = String(pkey).split('|');
+      const c = Number(parts.pop());
+      const row = Number(parts.pop());
+      return { key: parts.join('|'), row: row, c: c };
+    }
+
+    function budgetInlineRaw(pkey) {
+      const at = budgetPendingParts(pkey);
+      const pending = STATE.budgetPending[pkey];
+      if (pending) return String(pending.value);
+      const line = budgetLinesFor(at.key).find(item => item._row === at.row);
+      const val = line ? line.v[at.c] : '';
+      return val == null ? '' : String(val);
+    }
+
+    function paintBudgetInline(cell, col, value, dirty) {
+      const select = cell.querySelector('select');
+      cell.innerHTML = budgetPlain(col, value);
+      if (select) cell.appendChild(select);
+      cell.classList.toggle('is-dirty', dirty);
+    }
+
+    // Stages one cell: kept until "Save to sheet", dropped when back to the sheet value.
+    function commitBudgetInline(cell, text) {
+      const holder = cell.hasAttribute('data-bkey') ? cell : cell.querySelector('[data-bkey]');
+      if (!holder || !budgetReady()) return;
+      const pkey = holder.getAttribute('data-bkey');
+      const at = budgetPendingParts(pkey);
+      const data = STATE.budget.data;
+      const col = data.columns[at.c];
+      const line = budgetLinesFor(at.key).find(item => item._row === at.row);
+      if (!col || !line) return;
+      let value = String(text == null ? '' : text).replace(/\u00A0/g, ' ').trim();
+      if (col.type === 'number' && value !== '') {
+        let num = value.replace(/\s/g, '');
+        num = num.indexOf(',') !== -1 && num.indexOf('.') === -1 ? num.replace(',', '.') : num.replace(/,/g, '');
+        if (isNaN(Number(num))) {
+          showToast('"' + col.label + '" needs a number.', 'error');
+          const kept = STATE.budgetPending[pkey];
+          paintBudgetInline(cell, col, kept ? kept.value : line.v[at.c], Boolean(kept));
+          return;
+        }
+        value = num;
+      }
+      const base = line.v[at.c] == null ? '' : line.v[at.c];
+      const same = col.type === 'number'
+        ? (value === '' ? String(base) === '' : (String(base) !== '' && Number(value) === Number(base)))
+        : value === String(base);
+      if (same) delete STATE.budgetPending[pkey];
+      else STATE.budgetPending[pkey] = { projectId: line.id, row: at.row, col: at.c, value: value, base: base };
+      paintBudgetInline(cell, col, same ? base : value, !same);
+      refreshGridEditChrome();
+    }
+
+    function commitActiveBudgetCell() {
+      const el = document.activeElement;
+      if (el && el.classList && el.classList.contains('budget-inline') && el.getAttribute('data-editing') === '1') {
+        el.removeAttribute('data-editing');
+        commitBudgetInline(el, el.textContent);
+      }
+    }
+
+    function onBudgetInlineFocusIn(ev) {
+      const cell = ev.target;
+      if (!cell || !cell.classList || !cell.classList.contains('budget-inline') || !cell.isContentEditable) return;
+      if (cell.getAttribute('data-editing') === '1') return;
+      cell.setAttribute('data-editing', '1');
+      const raw = budgetInlineRaw(cell.getAttribute('data-bkey'));
+      cell.setAttribute('data-before', raw);
+      cell.textContent = raw;
+      const range = document.createRange();
+      range.selectNodeContents(cell);
+      const sel = window.getSelection();
+      sel.removeAllRanges();
+      sel.addRange(range);
+    }
+
+    function onBudgetInlineFocusOut(ev) {
+      const cell = ev.target;
+      if (!cell || !cell.classList || !cell.classList.contains('budget-inline') || cell.getAttribute('data-editing') !== '1') return;
+      cell.removeAttribute('data-editing');
+      commitBudgetInline(cell, cell.textContent);
+    }
+
+    function onBudgetInlineKeyDown(ev) {
+      const cell = ev.target;
+      if (!cell || !cell.classList || !cell.classList.contains('budget-inline') || !cell.isContentEditable) return;
+      if (ev.key === 'Enter') {
+        ev.preventDefault();
+        cell.blur();
+      } else if (ev.key === 'Escape') {
+        ev.preventDefault();
+        ev.stopPropagation();
+        cell.textContent = cell.getAttribute('data-before') || '';
+        cell.blur();
+      }
+    }
+
+    function onBudgetInlineChange(ev) {
+      const el = ev.target;
+      if (!el || !el.classList || !el.classList.contains('budget-inline-select')) return;
+      commitBudgetInline(el.parentElement, el.value);
+    }
+
+    // Groups the staged cells per topic and per line, and empties the stage.
+    function takeBudgetPending() {
+      const byTopic = new Map();
+      budgetPendingKeys().forEach(pkey => {
+        const p = STATE.budgetPending[pkey];
+        const topic = budgetKey(p.projectId);
+        if (!byTopic.has(topic)) byTopic.set(topic, { projectId: p.projectId, rows: new Map() });
+        const entry = byTopic.get(topic);
+        if (!entry.rows.has(p.row)) entry.rows.set(p.row, { row: p.row, base: {}, values: {} });
+        const line = entry.rows.get(p.row);
+        line.base[p.col] = p.base;
+        line.values[p.col] = p.value;
+      });
+      STATE.budgetPending = {};
+      return Array.from(byTopic.values()).map(entry => ({ projectId: entry.projectId, lines: Array.from(entry.rows.values()) }));
+    }
+
     // ---- live table: a small button on the ID unfolds the topic's lines -----
     function budgetToggleHtml(row) {
       if (STATE.activeTabId !== 'PROJECTS' || !row || !row._id || row._optimistic) return '';
@@ -4335,10 +4527,10 @@
       if (!budgetReady()) {
         body = budgetStatusNote();
       } else {
-        const lines = budgetLinesFor(key).map(budgetLineFromSheet);
+        const lines = budgetFoldoutLines(key);
         count = '<span class="chip chip-neutral">' + budgetCountLabel(lines.length) + '</span>';
         body = lines.length
-          ? budgetTableHtml(data, lines, false, true)
+          ? budgetTableHtml(data, lines, false, true, budgetFoldoutEditable(key) ? key : '')
           : '<div class="budget-note">No line for ' + escHtml(key) + ' in the ' + escHtml(data.sheetName) + ' tab.</div>';
       }
       return (
@@ -4386,6 +4578,7 @@
       document.querySelectorAll('#tableBody tr.budget-subrow').forEach(tr => {
         const key = tr.getAttribute('data-budget-for');
         if (want && key !== want) return;
+        if (document.activeElement && tr.contains(document.activeElement)) return;
         tr.innerHTML = budgetSubrowInner(key);
       });
     }
