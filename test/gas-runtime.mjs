@@ -195,6 +195,21 @@ export function createRuntime(files, options = {}) {
       getDisplayValues() {
         return grid(sheet, row, col, numRows, numCols, 'FORMATTED');
       },
+      getNumberFormats() {
+        const out = [];
+        for (let r = 0; r < numRows; r++) {
+          const line = [];
+          for (let c = 0; c < numCols; c++) line.push((readCell(sheet, row + r, col + c) || {}).nf || 'General');
+          out.push(line);
+        }
+        return out;
+      },
+      setNumberFormats(formats) {
+        for (let r = 0; r < numRows; r++) {
+          for (let c = 0; c < numCols; c++) ensureCell(sheet, row + r, col + c).nf = formats[r][c];
+        }
+        return range;
+      },
       getFormulas() {
         const out = [];
         for (let r = 0; r < numRows; r++) {
@@ -1046,7 +1061,7 @@ function cleanHeader(label) {
 const AIRBUS_LISTS = (() => {
   const yesNo = ['Yes', 'No'];
   const gates = ['G0', 'G1', 'G2', 'G3', 'G4', 'G5', 'G6', 'G7', 'G8', 'G9'];
-  const forums = ['Forum Alpha', 'Forum Beta', 'Forum Gamma'];
+  const forums = ['Forum Alpha', 'Forum Beta', 'Forum Gamma', 'Forum Delta', 'Forum Epsilon', 'Forum Zeta'];
   const statuses = ['To be checked', 'Under arbitration', 'Approved', 'Rejected'];
   const funding1 = ['Program', 'Sustaining'];
   const funding2 = ['Program Kestrel', 'Program Osprey', 'Sustaining'];

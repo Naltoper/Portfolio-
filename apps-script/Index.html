@@ -3631,6 +3631,16 @@
       const { mode, projectRow } = STATE.modal;
       const valuesByKey = {};
       const baseValuesByKey = {};
+      const missingType = firstBudgetLineWithoutType();
+      if (missingType !== -1) {
+        const data = STATE.budget.data;
+        document.getElementById('pmFieldSearch').value = '';
+        selectModalCategory(BUDGET_SEC_ID);
+        const el = document.querySelector('#pmBudgetBody [data-bl="' + missingType + '"][data-bc="' + data.typeCol + '"]');
+        if (el) { el.scrollIntoView({ behavior: 'smooth', block: 'center' }); el.focus(); }
+        showToast('Choose the "' + data.columns[data.typeCol].label + '" of each new BUDGET line.', 'error');
+        return;
+      }
       const budgetLines = collectModalBudgetLines();
       const budgetSig = STATE.modal.budget ? STATE.modal.budget.headerSig : '';
       const hasBudgetWrite = mode !== 'CREATE' && Boolean(budgetLines && budgetLines.length) && budgetReady();
@@ -3982,29 +3992,31 @@
       return '<input type="text" class="f-control budget-input" ' + attrs + ' value="' + escAttr(str) + '">';
     }
 
-    function budgetRowsHtml(data, lines, editable, canRemove) {
+    function budgetRowsHtml(data, lines, editable) {
       const cols = budgetViewColumns(data);
       return lines.map((line, li) => {
         const label = line.row ? String(line.row) : (line.locked ? 'Saving…' : 'New');
-        const remove = editable && line.isNew && canRemove
+        const remove = editable && line.isNew && !line.fixedType
           ? '<button type="button" class="budget-remove" title="Remove this new line" onclick="removeModalBudgetLine(' + li + ')">✕</button>'
           : '';
         const cells = cols.map(col => {
           const val = budgetCellValue(line, col.idx);
           const formula = (line.f || []).indexOf(col.idx) !== -1;
-          const canCell = editable && !line.locked && !formula && canUserEditCategory(col.catL1);
-          const cls = ((col.type === 'number' ? 'num' : '') + (formula ? ' is-formula' : '')).trim();
-          return '<td' + (cls ? ' class="' + cls + '"' : '') + (formula ? ' title="Sheet formula"' : '') + '>' +
+          const fixed = Boolean(line.fixedType && col.idx === data.typeCol);
+          const canCell = editable && !line.locked && !formula && !fixed && canUserEditCategory(col.catL1);
+          const cls = ((col.type === 'number' ? 'num' : '') + (formula ? ' is-formula' : '') + (fixed && editable ? ' is-fixed-type' : '')).trim();
+          const tip = formula ? 'Sheet formula' : (fixed && editable ? 'One line per ' + col.label.toLowerCase() + ': this line keeps its ' + col.label.toLowerCase() : '');
+          return '<td' + (cls ? ' class="' + cls + '"' : '') + (tip ? ' title="' + escAttr(tip) + '"' : '') + '>' +
             (canCell ? budgetControl(col, val, li) : budgetPlain(col, val)) + '</td>';
         }).join('');
         return '<tr' + (line.isNew ? ' class="is-new"' : '') + '><td class="budget-row-col">' + escHtml(label) + remove + '</td>' + cells + '</tr>';
       }).join('');
     }
 
-    function budgetTableHtml(data, lines, editable, canRemove, compact) {
+    function budgetTableHtml(data, lines, editable, compact) {
       return '<div class="budget-table-wrap"><table class="budget-table' + (compact ? ' is-compact' : '') + '">' +
         budgetHeadHtml(budgetViewColumns(data)) +
-        '<tbody>' + budgetRowsHtml(data, lines, editable, canRemove) + '</tbody></table></div>';
+        '<tbody>' + budgetRowsHtml(data, lines, editable) + '</tbody></table></div>';
     }
 
     function budgetStatusNote() {
@@ -4025,11 +4037,40 @@
       return { row: line._row || 0, isNew: false, locked: !line._row, v: line.v || [], f: line.f || [], values: {} };
     }
 
+    // The line type is the tab's Forum column: one line per choice, fixed.
+    function budgetTypeOptions(data) {
+      const col = data && data.typeCol >= 0 ? data.columns[data.typeCol] : null;
+      return col && col.options ? col.options : [];
+    }
+
+    function budgetTypeOf(data, line) {
+      return data.typeCol >= 0 ? String(budgetCellValue(line, data.typeCol) || '').trim() : '';
+    }
+
+    // Gives every choice a line (added if missing), fixes the type of the first
+    // line of each choice, and lists the lines in the order of the choices.
+    function withOneLinePerType(data, lines) {
+      const types = budgetTypeOptions(data);
+      if (!types.length) return lines.length ? lines : [{ row: 0, isNew: true, v: [], f: [], values: {} }];
+      const seen = {};
+      lines.forEach(line => {
+        const t = budgetTypeOf(data, line);
+        if (t && !seen[t] && types.indexOf(t) !== -1) { seen[t] = true; line.fixedType = true; }
+      });
+      types.forEach(type => {
+        if (!seen[type]) lines.push({ row: 0, isNew: true, fixedType: true, v: [], f: [], values: { [data.typeCol]: type } });
+      });
+      const rank = line => {
+        const at = types.indexOf(budgetTypeOf(data, line));
+        return at === -1 ? types.length : at;
+      };
+      return lines.map((line, i) => ({ line, i }))
+        .sort((a, b) => (rank(a.line) - rank(b.line)) || ((b.line.fixedType ? 1 : 0) - (a.line.fixedType ? 1 : 0)) || (a.i - b.i))
+        .map(x => x.line);
+    }
+
     function defaultBudgetLines(data) {
-      const typeCol = data && data.typeCol >= 0 ? data.columns[data.typeCol] : null;
-      const types = typeCol && typeCol.options ? typeCol.options : [];
-      if (!types.length) return [{ row: 0, isNew: true, v: [], f: [], values: {} }];
-      return types.map(type => ({ row: 0, isNew: true, v: [], f: [], values: { [typeCol.idx]: type } }));
+      return withOneLinePerType(data, []);
     }
 
     function copiedBudgetLines(data, sourceId) {
@@ -4044,6 +4085,17 @@
       });
     }
 
+    // On a saved topic, the first line of each forum keeps its forum.
+    function markFixedTypes(data, lines) {
+      if (data.typeCol < 0) return lines;
+      const seen = {};
+      lines.forEach(line => {
+        const t = budgetTypeOf(data, line);
+        if (t && !seen[t]) { seen[t] = true; line.fixedType = true; }
+      });
+      return lines;
+    }
+
     function initModalBudget() {
       const m = STATE.modal;
       if (STATE.activeTabId !== 'PROJECTS' || STATE.budget.status === 'unavailable') {
@@ -4053,10 +4105,9 @@
       const data = budgetReady() ? STATE.budget.data : null;
       const mb = { pending: !data, dirty: false, headerSig: data ? data.headerSig : '', lines: [] };
       if (data && m.mode === 'CREATE') {
-        const copied = m.sourceRow ? copiedBudgetLines(data, m.sourceRow._id) : [];
-        mb.lines = copied.length ? copied : defaultBudgetLines(data);
+        mb.lines = m.sourceRow ? withOneLinePerType(data, copiedBudgetLines(data, m.sourceRow._id)) : defaultBudgetLines(data);
       } else if (data && m.projectRow) {
-        mb.lines = budgetLinesFor(m.projectRow._id).map(budgetLineFromSheet);
+        mb.lines = markFixedTypes(data, budgetLinesFor(m.projectRow._id).map(budgetLineFromSheet));
       }
       m.budget = mb;
     }
@@ -4072,16 +4123,20 @@
       if (mb.pending) return budgetStatusNote();
       const data = STATE.budget.data;
       const editable = modalBudgetEditable();
-      const canRemove = STATE.modal.mode !== 'CREATE' || mb.lines.length > 1;
+      const typeCol = data.typeCol >= 0 ? data.columns[data.typeCol] : null;
+      const typeName = typeCol ? typeCol.label.toLowerCase() : '';
       const table = mb.lines.length
-        ? budgetTableHtml(data, mb.lines, editable, canRemove, false)
+        ? budgetTableHtml(data, mb.lines, editable, false)
         : '<div class="budget-note">No line for this topic in the ' + escHtml(data.sheetName) + ' tab yet.</div>';
       const actions = editable
         ? '<div class="budget-actions">' +
             '<button type="button" class="btn btn-tonal btn-sm" onclick="addModalBudgetLine()">+ Add budget line</button>' +
-            '<span class="budget-hint">' + (STATE.modal.mode === 'CREATE'
-              ? 'These lines are written to the ' + escHtml(data.sheetName) + ' tab with the new topic ID.'
-              : 'New lines are added at the end of the ' + escHtml(data.sheetName) + ' tab.') + '</span>' +
+            '<span class="budget-hint">' +
+              (typeCol ? 'One line per ' + escHtml(typeName) + ' is kept, with its ' + escHtml(typeName) + ' fixed. Added lines take the ' + escHtml(typeName) + ' you choose. ' : '') +
+              (STATE.modal.mode === 'CREATE'
+                ? 'The lines are written to the ' + escHtml(data.sheetName) + ' tab with the new topic ID.'
+                : 'New lines are added at the end of the ' + escHtml(data.sheetName) + ' tab.') +
+            '</span>' +
           '</div>'
         : '';
       return table + actions;
@@ -4185,7 +4240,7 @@
 
     function removeModalBudgetLine(li) {
       const mb = STATE.modal.budget;
-      if (!mb || !mb.lines[li] || !mb.lines[li].isNew) return;
+      if (!mb || !mb.lines[li] || !mb.lines[li].isNew || mb.lines[li].fixedType) return;
       mb.lines.splice(li, 1);
       if (STATE.modal.mode === 'CREATE') mb.touched = true;
       markModalBudgetDirty();
@@ -4212,6 +4267,14 @@
         out.push({ row: line.row, base: base, values: Object.assign({}, line.values) });
       });
       return out;
+    }
+
+    // An added line needs a forum (the line type). Returns the first line without one.
+    function firstBudgetLineWithoutType() {
+      const mb = STATE.modal.budget;
+      const data = STATE.budget.data;
+      if (!mb || mb.pending || !data || data.typeCol < 0) return -1;
+      return mb.lines.findIndex(line => line.isNew && !line.locked && !budgetTypeOf(data, line));
     }
 
     function applyOptimisticBudget(projectId, lines) {
@@ -4273,7 +4336,7 @@
         const lines = budgetLinesFor(key).map(budgetLineFromSheet);
         count = '<span class="chip chip-neutral">' + budgetCountLabel(lines.length) + '</span>';
         body = lines.length
-          ? budgetTableHtml(data, lines, false, false, true)
+          ? budgetTableHtml(data, lines, false, true)
           : '<div class="budget-note">No line for ' + escHtml(key) + ' in the ' + escHtml(data.sheetName) + ' tab.</div>';
       }
       return (
