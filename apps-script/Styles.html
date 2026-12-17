@@ -471,9 +471,17 @@
   .budget-table .budget-row-col { width: 1%; color: var(--text-muted); font-family: var(--font-mono); font-size: 11px; }
   .budget-table tr.is-new .budget-row-col { color: var(--brand-green); font-weight: 700; }
   .budget-table.is-compact th, .budget-table.is-compact td { padding: 5px 9px; }
-  .budget-table .budget-input { min-height: 32px; padding: 4px 8px; font-size: 12.5px; min-width: 96px; }
-  .budget-table .budget-input.is-num { width: 92px; min-width: 92px; }
-  .budget-table select.budget-input { min-width: 140px; }
+  .budget-table .budget-input { min-height: 30px; padding: 3px 6px; font-size: 12px; width: 100%; min-width: 0; }
+  .budget-table .budget-input.is-num { width: 100%; min-width: 0; -moz-appearance: textfield; }
+  .budget-table .budget-input.is-num::-webkit-outer-spin-button,
+  .budget-table .budget-input.is-num::-webkit-inner-spin-button { -webkit-appearance: none; margin: 0; }
+  .budget-table select.budget-input { padding-right: 2px; text-overflow: ellipsis; }
+  /* Topic view: the whole line fits the window; each cell shrinks with it. */
+  #pmBudgetBody .budget-table { width: 100%; table-layout: fixed; }
+  #pmBudgetBody .budget-table th, #pmBudgetBody .budget-table td { padding: 5px 3px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  #pmBudgetBody .budget-table thead th { font-size: 10.5px; }
+  #pmBudgetBody .budget-table th.budget-row-col, #pmBudgetBody .budget-table td.budget-row-col { width: 52px; padding-left: 8px; }
+  #pmBudgetBody .budget-table th.num, #pmBudgetBody .budget-table td.num { text-align: right; }
   .budget-remove {
     margin-left: 6px; width: 18px; height: 18px; padding: 0; border: 0; border-radius: 50%;
     background: transparent; color: var(--text-muted); cursor: pointer; font-size: 11px; line-height: 18px;

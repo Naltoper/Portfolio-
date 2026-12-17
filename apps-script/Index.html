@@ -4035,8 +4035,18 @@
 
     // compact: the fold-out under a table row, without the sheet row number.
     // inlineKey: the fold-out of that topic in Edit table mode, edited in place.
+    // Topic view: amounts take less room than lists and text, and the line fits the window.
+    function budgetColgroupHtml(cols) {
+      const weight = col => (col.type === 'number' ? 1 : 1.9);
+      const total = cols.reduce((sum, col) => sum + weight(col), 0) || 1;
+      return '<colgroup><col style="width:52px">' +
+        cols.map(col => '<col style="width:' + (weight(col) * 100 / total).toFixed(3) + '%">').join('') +
+        '</colgroup>';
+    }
+
     function budgetTableHtml(data, lines, editable, compact, inlineKey) {
       return '<div class="budget-table-wrap"><table class="budget-table' + (compact ? ' is-compact' : '') + '">' +
+        (compact ? '' : budgetColgroupHtml(budgetViewColumns(data))) +
         budgetHeadHtml(budgetViewColumns(data), !compact) +
         '<tbody>' + budgetRowsHtml(data, lines, editable, !compact, inlineKey || '') + '</tbody></table></div>';
     }

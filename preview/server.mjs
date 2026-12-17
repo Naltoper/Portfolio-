@@ -53,12 +53,13 @@ function shim(base) {
   return `<script>
 window.google = window.google || {};
 window.google.script = { run: (function () {
-  function chain() {
-    var handlers = { success: function () {}, failure: function () {} };
+  // Like Apps Script, each with…Handler call gives a new runner, so calls
+  // running at the same time keep their own handlers.
+  function chain(handlers) {
     var runner = new Proxy({}, {
       get: function (_t, prop) {
-        if (prop === 'withSuccessHandler') return function (fn) { handlers.success = fn; return runner; };
-        if (prop === 'withFailureHandler') return function (fn) { handlers.failure = fn; return runner; };
+        if (prop === 'withSuccessHandler') return function (fn) { return chain({ success: fn, failure: handlers.failure }); };
+        if (prop === 'withFailureHandler') return function (fn) { return chain({ success: handlers.success, failure: fn }); };
         return function (payload) {
           var body = { fn: String(prop) };
           if (arguments.length) body.payload = payload;
@@ -74,7 +75,7 @@ window.google.script = { run: (function () {
     });
     return runner;
   }
-  return chain();
+  return chain({ success: function () {}, failure: function () {} });
 })() };
 </script>
 <div style="position:sticky;top:0;z-index:80;display:flex;gap:16px;align-items:center;justify-content:space-between;padding:8px 16px;background:#10243E;color:#F4F7FB;font:13px/1.4 Inter,Segoe UI,sans-serif;">
