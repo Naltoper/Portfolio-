@@ -31,6 +31,7 @@ Statuts : **Terminé** ou **Non fait**.
 | Ne plus copier les bordures (contours noirs) sur les lignes BUDGET ajoutées | Terminé |
 | Ajouter les Forums manquants aux topics déjà existants | Non fait |
 | Mettre à jour le Sheet : ajouter dans l'onglet BUDGET la nouvelle colonne de type, avec sa liste déroulante, qui remplace le Forum comme type de ligne | Non fait |
+
 ## Onglet principal
 
 | Tâche | Statut |
