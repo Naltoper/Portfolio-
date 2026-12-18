@@ -23,7 +23,7 @@ Dans l’éditeur Apps Script : coller les trois fichiers visibles, puis affiche
 
 Le cahier des charges appliqué est dans `cahier-des-charges-topics.txt`. Les identifiants techniques (`PROJECTS`, `apiSaveProject`, `ProjectModule`, `#projectOverlay`, `.project-modal`, `openProjectRowModal`) restent inchangés. Seuls les textes visibles listés dans ce cahier passent de Project à Topic. Le sous-titre de jalon `February • Call For Proj.` est conservé.
 
-Les colonnes sont reconnues par un rôle (`ID`, `TOPIC_TYPE`, `NAME`, `OWNER_3D`, …) et non plus par une position fixe. L’onglet maître est trouvé d’abord par le gid `1419181878`, puis par les alias de nom. Les clés de cache sont en `V6_`.
+Les colonnes sont reconnues par un rôle (`ID`, `TOPIC_TYPE`, `NAME`, `OWNER_3D`, …) et non plus par une position fixe. L’onglet maître est trouvé d’abord par le gid `1419181878`, puis par les alias de nom. Les noms de cache portent la version `CACHE_VERSION` (en haut de `Code.gs`, `V7` aujourd’hui) : on l’augmente quand le code change la lecture des colonnes, pour qu’un nouveau collage soit pris en compte tout de suite, sans toucher au Sheet. L’ancienne copie `PROP_SCHEMA_V6_…` des propriétés du script est supprimée au premier démarrage.
 
 ## Voir l’interface
 
@@ -60,7 +60,7 @@ Les écritures suivent les mêmes règles que l’onglet maître : verrou, contr
 
 ## Chargement et réactivité
 
-La page est dessinée à 90 % (`zoom: 0.9` dans `Styles.html`, réglable par `--page-zoom`), ce qui donne la vue de Chrome dézoomé à 90 %. En mode « Edit table », les cases des lignes de topics ont le style du petit tableau BUDGET : du texte simple, modifiable sur place, sans cadre ni flèche de liste ; chaque case modifiable (lignes de topics et petit tableau BUDGET) a un fin cadre noir, dessiné à l’intérieur de la case pour ne pas changer la taille du tableau ; elle passe en bleu clair au survol et en jaune clair une fois modifiée. Les cases verrouillées (Type, formules) n’ont pas de cadre.
+La page est dessinée à 90 % (`zoom: 0.9` dans `Styles.html`, réglable par `--page-zoom`), ce qui donne la vue de Chrome dézoomé à 90 %. En mode « Edit table », les cases des lignes de topics ont le style du petit tableau BUDGET : du texte simple, modifiable sur place, sans cadre ni flèche de liste ; chaque case modifiable (lignes de topics et petit tableau BUDGET) a un fin cadre gris, dessiné à l’intérieur de la case pour ne pas changer la taille du tableau ; elle passe en bleu clair au survol et en jaune clair une fois modifiée. Les cases verrouillées (Type, formules) n’ont pas de cadre.
 
 - Ouverture : 10 topics s’affichent tout de suite, puis le reste arrive par paquets de 1 000 lignes. Pendant ce chargement l’appli est en **lecture seule** (bandeau orange, « + Add Topic » grisé). Les paquets sont gardés en cache, si bien que l’ouverture suivante sert tout en un appel.
 - En arrière-plan, hors de la file d’enregistrement : l’onglet BUDGET, puis les onglets de jalons déverrouillés (ouverts ensuite sans attente).

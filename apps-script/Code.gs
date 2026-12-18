@@ -61,15 +61,22 @@ const APP_CONFIG = Object.freeze({
   META_CACHE_TTL_SECONDS: 21600
 });
 
+// Part of every cache name. Bump it whenever Code.gs changes how the sheet is
+// read (roles, money columns, field types, BUDGET columns…): caches written by
+// an older Code.gs are then ignored, so a new paste takes effect at once even
+// when the sheet's header rows have not changed.
+const CACHE_VERSION = 'V7';
+const PREVIOUS_PROP_SCHEMA_KEYS = ['PROP_SCHEMA_V6_' + APP_CONFIG.MASTER_SPREADSHEET_ID];
+
 const CACHE_KEYS = Object.freeze({
-  INIT_OK: 'SYS_INIT_OK_V6_' + APP_CONFIG.MASTER_SPREADSHEET_ID,
-  SYS_META: 'SYS_META_V6_' + APP_CONFIG.MASTER_SPREADSHEET_ID,
-  LIVE_SCHEMA: 'LIVE_SCHEMA_V6_' + APP_CONFIG.MASTER_SPREADSHEET_ID,
-  PROP_SCHEMA: 'PROP_SCHEMA_V6_' + APP_CONFIG.MASTER_SPREADSHEET_ID,
-  LIVE_TAB: 'LIVE_TAB_V6_' + APP_CONFIG.MASTER_SPREADSHEET_ID,
-  LAST_WRITE_TS: 'LIVE_WRITE_TS_V6_' + APP_CONFIG.MASTER_SPREADSHEET_ID,
-  CATEGORY_ACCESS: 'CAT_ACCESS_SHEET_V6_' + APP_CONFIG.MASTER_SPREADSHEET_ID,
-  BUDGET_TAB: 'BUDGET_TAB_V6_' + APP_CONFIG.MASTER_SPREADSHEET_ID
+  INIT_OK: 'SYS_INIT_OK_' + CACHE_VERSION + '_' + APP_CONFIG.MASTER_SPREADSHEET_ID,
+  SYS_META: 'SYS_META_' + CACHE_VERSION + '_' + APP_CONFIG.MASTER_SPREADSHEET_ID,
+  LIVE_SCHEMA: 'LIVE_SCHEMA_' + CACHE_VERSION + '_' + APP_CONFIG.MASTER_SPREADSHEET_ID,
+  PROP_SCHEMA: 'PROP_SCHEMA_' + CACHE_VERSION + '_' + APP_CONFIG.MASTER_SPREADSHEET_ID,
+  LIVE_TAB: 'LIVE_TAB_' + CACHE_VERSION + '_' + APP_CONFIG.MASTER_SPREADSHEET_ID,
+  LAST_WRITE_TS: 'LIVE_WRITE_TS_' + CACHE_VERSION + '_' + APP_CONFIG.MASTER_SPREADSHEET_ID,
+  CATEGORY_ACCESS: 'CAT_ACCESS_SHEET_' + CACHE_VERSION + '_' + APP_CONFIG.MASTER_SPREADSHEET_ID,
+  BUDGET_TAB: 'BUDGET_TAB_' + CACHE_VERSION + '_' + APP_CONFIG.MASTER_SPREADSHEET_ID
 });
 
 function doGet() {
@@ -1102,6 +1109,8 @@ const SchemaModule = (() => {
       CacheHelper.putJson(CACHE_KEYS.LIVE_SCHEMA, propCached, APP_CONFIG.CACHE_TTL_SECONDS);
       return packCachedSchema_(propCached, expectedHeaderSig);
     }
+    // Rebuilt from the sheet: drop the copy an older Code.gs left in the script properties.
+    if (!propCached) PREVIOUS_PROP_SCHEMA_KEYS.forEach(key => CacheHelper.removePersistent(key));
     return null;
   }
 
@@ -1683,7 +1692,7 @@ const SnapshotModule = (() => {
               oldFile.setName('[REPLACED] ' + oldFile.getName());
             }
           } catch (_) {}
-          CacheHelper.remove('SNAP_TAB_V6_' + cleanId + '_' + existingFileId);
+          CacheHelper.remove('SNAP_TAB_' + CACHE_VERSION + '_' + cleanId + '_' + existingFileId);
         }
 
         const nowIso = new Date().toISOString();
@@ -2517,7 +2526,7 @@ const ProjectModule = (() => {
       throw new Error('No snapshot file associated with ' + targetMilestone.label + '.');
     }
 
-    const cacheKey = 'SNAP_TAB_V6_' + cleanTabId + '_' + targetMilestone.fileId;
+    const cacheKey = 'SNAP_TAB_' + CACHE_VERSION + '_' + cleanTabId + '_' + targetMilestone.fileId;
     const snapMeta = {
       label: targetMilestone.label,
       period: targetMilestone.period,

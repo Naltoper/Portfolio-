@@ -46,7 +46,8 @@ Statuts : **Terminé** ou **Non fait**.
 | Page affichée à 90 % par défaut | Terminé |
 | Actuals / Commitments de l'année en cours vides sur le vrai Sheet : lecture des montants en texte et repli sur l'onglet BUDGET | Terminé |
 | Actuals / Commitments vides : la catégorie BUDGET de l'onglet principal est devenue ACTUALS / COMMITMENTS, l'appli la reconnaît | Terminé |
-| Edit table : cadre noir sur les cases modifiables (lignes de topics et petit tableau BUDGET) | Terminé |
+| Edit table : cadre fin et gris sur les cases modifiables (lignes de topics et petit tableau BUDGET) | Terminé |
+| Actuals / Commitments toujours vides après collage : l'appli réutilisait les colonnes gardées en cache par l'ancien code ; les caches portent maintenant la version du code | Terminé |
 | Actuals / Commitments : vérifier sur le vrai Sheet | Non fait |
 
 ## Tests et mise en production
