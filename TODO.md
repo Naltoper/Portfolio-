@@ -26,12 +26,14 @@ Statuts : **Terminé** ou **Non fait**.
 | Retirer la colonne « Row » du petit tableau déplié | Terminé |
 | En mode « Edit table », modifier sur place les cases du petit tableau déplié | Terminé |
 | Fiche topic, catégorie « BUDGET tab » : réduire la largeur des cases pour que la ligne tienne à l'écran | Terminé |
-| À la création d'un topic, une ligne par Forum, avec le Forum verrouillé | Terminé |
-| Lignes ajoutées : Forum au choix, obligatoire | Terminé |
-| Refuser une modification qui laisserait un Forum du topic sans ligne | Terminé |
+| À la création d'un topic, une ligne par Type, avec le Type verrouillé | Terminé |
+| Lignes ajoutées : Type au choix, obligatoire | Terminé |
+| Refuser une modification qui laisserait un Type du topic sans ligne | Terminé |
 | Ne plus copier les bordures (contours noirs) sur les lignes BUDGET ajoutées | Terminé |
-| Ajouter les Forums manquants aux topics déjà existants | Non fait |
-| Mettre à jour le Sheet : ajouter dans l'onglet BUDGET la nouvelle colonne de type, avec sa liste déroulante, qui remplace le Forum comme type de ligne | Non fait |
+| Mettre à jour le Sheet : ajouter dans l'onglet BUDGET la nouvelle colonne de type, avec sa liste déroulante, qui remplace le Forum comme type de ligne | Terminé |
+| Le type de ligne BUDGET est la colonne Type (au lieu de Forum) ; le Forum devient une colonne ordinaire | Terminé |
+| Ajouter les Types manquants aux topics déjà existants | Non fait |
+| Mettre à jour la structure de test de l'onglet BUDGET avec l'export réel des en-têtes (position de la colonne Type) | Non fait |
 
 ## Onglet principal
 
@@ -44,7 +46,7 @@ Statuts : **Terminé** ou **Non fait**.
 
 | Tâche | Statut |
 | --- | --- |
-| Tests locaux : chargement par 1 000, lecture, enregistrement et refus sur BUDGET, une ligne par Forum | Terminé |
+| Tests locaux : chargement par 1 000, lecture, enregistrement et refus sur BUDGET, une ligne par Type | Terminé |
 | Documenter l'onglet BUDGET et le chargement dans le README | Terminé |
 | Coller `Code.gs`, `Index.html` et `Styles.html` dans l'Apps Script Airbus et publier une nouvelle version | Non fait |
 | Tester sur le vrai Google Sheet Airbus (création, lignes BUDGET, contours, droits) | Non fait |

@@ -38,11 +38,10 @@ const APP_CONFIG = Object.freeze({
   // layout as the master tab (row 2 category, row 3 sub-category, row 4 titles).
   BUDGET_TAB: {
     ALIASES: ['BUDGET', 'Budget', 'Budget lines', 'Topics Budget'],
-    // The line type of the tab is its Forum column: a new topic gets one line
-    // per Forum choice, and each forum a topic has keeps at least one line.
-    LINE_TYPE_HEADER_RE: /^forums?$/i,
-    // Without a Forum column, a column with a dropdown whose title matches this.
-    TYPE_HEADER_RE: /^((budget|cost|line|spend(ing)?|expense|amount|financial)\s*)?(type|nature|category|kind|metric)$/i,
+    // The line type of the tab is its "Type" column (NRC OPEX, NRC CAPEX…):
+    // a new topic gets one line per Type choice, and each Type a topic has
+    // keeps at least one line. Found by its row-4 title, wherever it sits.
+    LINE_TYPE_HEADER_RE: /^((budget|line)\s*)?type$/i,
     SCAN_ROWS: 8
   },
   ROW_PROBE_SPAN: 2000,
@@ -3179,11 +3178,6 @@ const BudgetModule = (() => {
     for (let c = 0; c < columns.length && typeCol < 0; c++) {
       if (!columns[c].role && APP_CONFIG.BUDGET_TAB.LINE_TYPE_HEADER_RE.test(columns[c].label)) typeCol = c;
     }
-    for (let c = 0; c < columns.length && typeCol < 0; c++) {
-      const col = columns[c];
-      if (col.role || !col.options) continue;
-      if (APP_CONFIG.BUDGET_TAB.TYPE_HEADER_RE.test(col.label)) typeCol = c;
-    }
     if (typeCol >= 0) columns[typeCol].role = 'LINE_TYPE';
     return { columns, idCol, typeCol };
   }
@@ -3403,8 +3397,8 @@ const BudgetModule = (() => {
 
   // Writes one topic's lines. The caller holds the script lock.
   // lines: [{ row, base: { colIdx: value }, values: { colIdx: value } }]; row 0 is a new line.
-  // A line's type (forum) may change only while another line of the topic keeps it.
-  function assertTypesKept_(sheet, lastCol, idCol, typeCol, projectId, typeChanges) {
+  // A line's type may change only while another line of the topic keeps it.
+  function assertTypesKept_(sheet, lastCol, idCol, typeCol, typeLabel, projectId, typeChanges) {
     const current = readTopicLines_(sheet, lastCol, idCol, projectId);
     const label = v => String(v == null ? '' : v).trim();
     const before = {};
@@ -3416,7 +3410,7 @@ const BudgetModule = (() => {
     });
     const lost = Object.keys(before).filter(t => !after[t]);
     if (lost.length) {
-      throw new Error('Each forum keeps its BUDGET line: ' + projectId + ' would have no line left for "' + lost.join('", "') + '". Add a line for another forum instead. Nothing was saved.');
+      throw new Error('Each ' + typeLabel + ' keeps its BUDGET line: ' + projectId + ' would have no line left for "' + lost.join('", "') + '". Add a line with another ' + typeLabel + ' instead. Nothing was saved.');
     }
   }
 
@@ -3518,7 +3512,7 @@ const BudgetModule = (() => {
       pending.forEach(item => item.changes.forEach(change => {
         if (change.c === typeCol) typeChanges[item.row] = change.value;
       }));
-      if (Object.keys(typeChanges).length) assertTypesKept_(sheet, lastCol, idCol, typeCol, projectId, typeChanges);
+      if (Object.keys(typeChanges).length) assertTypesKept_(sheet, lastCol, idCol, typeCol, columns[typeCol].label, projectId, typeChanges);
     }
 
     pending.forEach(item => writeSpans_(sheet, item.row, item.changes));
@@ -3579,7 +3573,7 @@ const BudgetModule = (() => {
   }
 
   // Called by the topic creation, inside its lock. budgetLines comes from the
-  // form; whatever it holds, the topic gets one line per forum (line type).
+  // form; whatever it holds, the topic gets one line per Type choice.
   function addLinesForNewTopic(ss, effectiveUser, projectId, budgetLines) {
     if (!findSheet_(ss)) return null;
     const lines = (Array.isArray(budgetLines) ? budgetLines : [])

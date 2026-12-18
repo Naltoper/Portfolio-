@@ -1152,18 +1152,11 @@ export function readAirbusBudgetTab() {
   };
 }
 
-// Line types of the fictional "Budget type" column (the Airbus tab has none yet).
+// Fictional choices of the BUDGET tab's "Type" dropdown (the line type).
 export const BUDGET_LINE_TYPES = ['NRC OPEX', 'NRC CAPEX', 'RC', 'Savings', 'Revenues'];
 
-function buildAirbusBudgetSheet(workbook, withTypeColumn) {
+function buildAirbusBudgetSheet(workbook) {
   const tab = readAirbusBudgetTab();
-  if (withTypeColumn) {
-    tab.top.splice(1, 0, '');
-    tab.title.splice(1, 0, '');
-    tab.groups.splice(1, 0, 'Line');
-    tab.headers.splice(1, 0, 'Budget type');
-    tab.lines.forEach((line, i) => line.splice(1, 0, BUDGET_LINE_TYPES[i % BUDGET_LINE_TYPES.length]));
-  }
   const sheet = {
     workbook,
     name: 'BUDGET',
@@ -1176,7 +1169,7 @@ function buildAirbusBudgetSheet(workbook, withTypeColumn) {
   [tab.top, tab.title, tab.groups, tab.headers].forEach((line, i) => putPlainRow(sheet, i + 1, line.slice()));
   const labels = tab.headers.map(cleanHeader);
   const rules = labels.map(label => {
-    if (label === 'Budget type') return validationList(BUDGET_LINE_TYPES);
+    if (label === 'Type') return validationList(BUDGET_LINE_TYPES);
     return AIRBUS_LISTS[label] ? validationList(AIRBUS_LISTS[label]) : null;
   });
   tab.lines.forEach((values, index) => {
@@ -1185,7 +1178,7 @@ function buildAirbusBudgetSheet(workbook, withTypeColumn) {
   return sheet;
 }
 
-export function buildAirbusWorkbook({ withSystemSheets = true, topics, withBudgetTab = true, budgetTypeColumn = false } = {}) {
+export function buildAirbusWorkbook({ withSystemSheets = true, topics, withBudgetTab = true } = {}) {
   const structure = readAirbusStructure();
   const width = structure.headers.length;
   const workbook = {
@@ -1238,7 +1231,7 @@ export function buildAirbusWorkbook({ withSystemSheets = true, topics, withBudge
     main.cells[4] = labels.map((_label, c) => ({ v: '', f: '', dv: rules[c] }));
   }
   workbook.sheets.push(main);
-  if (withBudgetTab) workbook.sheets.push(buildAirbusBudgetSheet(workbook, budgetTypeColumn));
+  if (withBudgetTab) workbook.sheets.push(buildAirbusBudgetSheet(workbook));
 
   if (withSystemSheets) {
     const seq = dataRows.reduce((max, row) => {

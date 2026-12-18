@@ -1,11 +1,11 @@
-,,,,,,,,,,,
-BUDGET,,,,,,,,,,,
-,Budget,,,,,,,Funding,,,
+,,,,,,,,,,,,
+BUDGET,,,,,,,,,,,,
+,Budget,,,,,,,Funding,,,,Type
 Topic ID S&S,2026,2027,2028,2029,2030,2031,2032,Forum,"Funding
 Level 1  ","Funding
-Level 2",WBS elements
-ES-0001,80,,,,,,,Forum Alpha,Program,Program Kestrel,WBS-K-0001
-ES-0001,40,,,,,,,Forum Gamma,Sustaining,Sustaining,
-ES-0002,60,30,,,,,,Forum Beta,Program,Program Osprey,WBS-O-0002
-ES-0003,0,,,,,,,Forum Gamma,Sustaining,Sustaining,
-ES-0004,65,,,,,,,Forum Gamma,Sustaining,Sustaining,
+Level 2",WBS elements,Type
+ES-0001,80,,,,,,,Forum Alpha,Program,Program Kestrel,WBS-K-0001,NRC OPEX
+ES-0001,40,,,,,,,Forum Gamma,Sustaining,Sustaining,,NRC CAPEX
+ES-0002,60,30,,,,,,Forum Beta,Program,Program Osprey,WBS-O-0002,RC
+ES-0003,0,,,,,,,Forum Gamma,Sustaining,Sustaining,,Savings
+ES-0004,65,,,,,,,Forum Gamma,Sustaining,Sustaining,,Revenues
