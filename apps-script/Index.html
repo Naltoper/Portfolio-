@@ -4069,7 +4069,7 @@
       return { row: line._row || 0, isNew: false, locked: !line._row, v: line.v || [], f: line.f || [], values: {} };
     }
 
-    // The line type is the tab's Forum column: one line per choice, fixed.
+    // The line type is the tab's Type column: one line per choice, its type fixed.
     function budgetTypeOptions(data) {
       const col = data && data.typeCol >= 0 ? data.columns[data.typeCol] : null;
       return col && col.options ? col.options : [];
@@ -4117,7 +4117,7 @@
       });
     }
 
-    // On a saved topic, the first line of each forum keeps its forum.
+    // On a saved topic, the first line of each type keeps its type.
     function markFixedTypes(data, lines) {
       if (data.typeCol < 0) return lines;
       const seen = {};
@@ -4301,7 +4301,7 @@
       return out;
     }
 
-    // An added line needs a forum (the line type). Returns the first line without one.
+    // An added line needs a type. Returns the first line without one.
     function firstBudgetLineWithoutType() {
       const mb = STATE.modal.budget;
       const data = STATE.budget.data;
@@ -4363,7 +4363,7 @@
       return Boolean(item && itemCanGridEdit(item, STATE.gridRenderCtx));
     }
 
-    // The topic's lines, with the first line of each forum fixed and the staged edits shown.
+    // The topic's lines, with the first line of each type fixed and the staged edits shown.
     function budgetFoldoutLines(key) {
       const data = STATE.budget.data;
       const lines = markFixedTypes(data, budgetLinesFor(key).map(budgetLineFromSheet));
