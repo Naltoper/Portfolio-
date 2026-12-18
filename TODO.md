@@ -41,6 +41,11 @@ Statuts : **Terminé** ou **Non fait**.
 | --- | --- |
 | Ne plus copier les bordures de la dernière ligne quand on crée un topic | Non fait |
 | Vérifier l'affichage de la colonne C3 Business Value (montrée en zone de texte) | Non fait |
+| Colonnes des années : somme des lignes BUDGET du topic, filtrée par le k€ View (un choix par Type) | Terminé |
+| Edit table : les cases des lignes de topics prennent le style du petit tableau BUDGET | Terminé |
+| Page affichée à 90 % par défaut | Terminé |
+| Actuals / Commitments de l'année en cours vides sur le vrai Sheet : lecture des montants en texte et repli sur l'onglet BUDGET | Terminé |
+| Actuals / Commitments : vérifier sur le vrai Sheet (cause non reproduite en local) | Non fait |
 
 ## Tests et mise en production
 

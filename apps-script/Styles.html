@@ -58,7 +58,12 @@
 
     --font-sans: 'Google Sans', 'Inter', 'Segoe UI', Roboto, Arial, sans-serif;
     --font-mono: 'Roboto Mono', Consolas, monospace;
+    /* The page is drawn at 90%, like Chrome zoomed out to 90%. Screen units
+       (vh, vw) shrink with the zoom, so they are divided by it below. */
+    --page-zoom: 0.9;
   }
+
+  html { zoom: 0.9; }
 
   * { box-sizing: border-box; margin: 0; padding: 0; }
 
@@ -78,7 +83,7 @@
   ::-webkit-scrollbar-thumb:hover { background: #94A3B8; }
 
   /* 1. TOPBAR */
-  .app-shell { display: flex; flex-direction: column; min-height: 100vh; }
+  .app-shell { display: flex; flex-direction: column; min-height: calc(100vh / var(--page-zoom)); }
 
   .topbar {
     position: sticky; top: 0; z-index: 40;
@@ -376,12 +381,27 @@
     min-width: 196px;
   }
   .data-table.is-grid-edit tbody tr { transition: none; }
+  /* Edit table: the cells of the topic rows read as plain text, like the
+     BUDGET fold-out, and are edited in place (no box, no dropdown arrow). */
+  .data-table.is-grid-edit .grid-input {
+    height: 28px; border: 0; border-radius: 4px; padding: 0 6px; background: transparent;
+    -webkit-appearance: none; -moz-appearance: none; appearance: none;
+    box-shadow: none; cursor: text; text-overflow: ellipsis;
+  }
+  .data-table.is-grid-edit select.grid-input { cursor: pointer; }
+  .data-table.is-grid-edit select.grid-input::-ms-expand { display: none; }
+  .data-table.is-grid-edit .grid-input:hover { background: var(--brand-blue-soft); }
+  .data-table.is-grid-edit .grid-input:focus { outline: 2px solid var(--brand-blue); outline-offset: -2px; background: var(--bg-surface); }
+  .data-table.is-grid-edit .grid-input.is-dirty { background: #FFF8E8; }
+  .data-table.is-grid-edit td.is-saving .grid-input { background: #FFF8E8; }
+  .data-table.is-grid-edit td.col-forum .grid-input,
+  .data-table.is-grid-edit td.col-status .grid-input { min-width: 0; }
   /* 6. MAIN DATA TABLE */
   .canvas-table-card {
     background: var(--bg-surface); border: 1px solid var(--border-subtle);
     border-radius: var(--radius-lg); box-shadow: var(--shadow-card); overflow: hidden; display: flex; flex-direction: column;
   }
-  .table-scroll { overflow: auto; max-height: calc(100vh - 315px); min-height: 360px; }
+  .table-scroll { overflow: auto; max-height: calc(100vh / var(--page-zoom) - 315px); min-height: 360px; }
   .data-table { width: 100%; border-collapse: separate; border-spacing: 0; font-size: 13px; }
   .data-table thead th {
     position: sticky; top: 0; z-index: 15; background: var(--bg-header-cell); color: var(--text-secondary);
@@ -441,7 +461,7 @@
   .data-table tbody tr.budget-subrow:hover { background: var(--bg-surface-subtle); }
   .data-table tbody td.budget-subrow-cell { padding: 0; border-bottom: 1px solid var(--border-subtle); }
   .budget-panel {
-    position: sticky; left: 0; width: max-content; min-width: 420px; max-width: calc(100vw - 64px);
+    position: sticky; left: 0; width: max-content; min-width: 420px; max-width: calc(100vw / var(--page-zoom) - 64px);
     padding: 10px 14px 12px 28px; box-shadow: inset 3px 0 0 var(--brand-blue-border);
   }
   .budget-panel-head { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; }
@@ -541,8 +561,8 @@
   @keyframes popUp { from { opacity: 0; transform: translateY(8px) scale(0.99); } to { opacity: 1; transform: translateY(0) scale(1); } }
 
   .project-modal {
-    width: min(1380px, 96vw);
-    height: min(90vh, 920px);
+    width: min(1380px, 96vw / var(--page-zoom));
+    height: min(90vh / var(--page-zoom), 920px);
     background: var(--bg-surface);
     border-radius: var(--radius-xl);
     box-shadow: var(--shadow-modal);
@@ -679,11 +699,11 @@
 
   /* 9. ADMIN & DEMO SETTINGS MODALS */
   .admin-modal {
-    width: min(980px, 95vw); max-height: 88vh; background: var(--bg-surface);
+    width: min(980px, 95vw / var(--page-zoom)); max-height: calc(88vh / var(--page-zoom)); background: var(--bg-surface);
     border-radius: var(--radius-xl); box-shadow: var(--shadow-modal); border: 1px solid var(--border-subtle);
     display: flex; flex-direction: column; overflow: hidden; animation: popUp 0.16s ease-out;
   }
-  .demo-modal { width: min(580px, 94vw); }
+  .demo-modal { width: min(580px, 94vw / var(--page-zoom)); }
 
   .admin-subtabs { display: flex; gap: 8px; padding: 10px 24px 0; background: var(--bg-header-cell); border-bottom: 1px solid var(--border-subtle); flex-shrink: 0; }
   .admin-subtab { padding: 9px 16px; border: none; background: transparent; font-family: var(--font-sans); font-size: 13px; font-weight: 600; color: var(--text-secondary); cursor: pointer; border-bottom: 3px solid transparent; }
