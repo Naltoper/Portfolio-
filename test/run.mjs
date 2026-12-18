@@ -930,7 +930,7 @@ check('the fixture keeps the four header rows of the Airbus sheet', () => {
   }
   assert.equal(airbusCsv.totals[95], 'CATEGORIES');
   assert.equal(airbusCsv.categories[0], 'PROJECT BASICS (G0)');
-  assert.equal(airbusCsv.categories[39], 'BUDGET ');
+  assert.equal(airbusCsv.categories[39], 'ACTUALS / COMMITMENTS');
   assert.equal(airbusCsv.years[39], '2\u202F026');
   assert.equal(airbusCsv.headers[0], 'Topic ID S&S');
   assert.equal(airbusCsv.headers[1], 'Topic type');
@@ -986,13 +986,13 @@ check('the Airbus layout opens with every role found by its title', () => {
 check('the Airbus categories and the seven budget years are read from rows 2 and 3', () => {
   const tab = airbusBoot.initialTab;
   assert.deepEqual(plain(tab.categories.map(cat => cat.title)), [
-    'PROJECT BASICS (G0)', 'IDENTIFICATION', 'METHODOLOGY', 'DOCUMENTS', 'BUDGET',
+    'PROJECT BASICS (G0)', 'IDENTIFICATION', 'METHODOLOGY', 'DOCUMENTS', 'ACTUALS / COMMITMENTS',
     'S&S CLASSIFICATION', 'CHANGE MANAGEMENT', 'PROJECT SCORING / RANKING', 'ARBITRATION 2028'
   ]);
   const basics = tab.categories[0];
   assert.deepEqual(plain(basics.subGroups.map(sub => sub.title)), ['BASICS', 'COMPLEXITY EVALUATION']);
   assert.deepEqual(plain(basics.subGroups[1].colIndices), [4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]);
-  const budget = tab.categories.find(cat => cat.title === 'BUDGET');
+  const budget = tab.categories.find(cat => cat.title === 'ACTUALS / COMMITMENTS');
   assert.equal(budget.subGroups.length, 7);
   budget.subGroups.forEach(sub => assert.equal(sub.colIndices.length, 8));
 

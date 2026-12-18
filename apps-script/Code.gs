@@ -1468,8 +1468,13 @@ const SchemaModule = (() => {
   }
 
   function detectFinancialMeta_(catL1, catL2, label) {
-    const upperL1 = catL1.toUpperCase();
-    if (upperL1.indexOf('BUDGET') === -1 && upperL1.indexOf('REQUESTED') === -1) return null;
+    // The money columns sit under BUDGET (older sheets), REQUESTED, or
+    // ACTUALS / COMMITMENTS since the budget moved to the BUDGET tab. A title
+    // such as "2026 OPEX" or "2026 Actuals" counts under any category.
+    const upperL1 = String(catL1 || '').toUpperCase();
+    const moneyCategory = /BUDGET|REQUESTED|ACTUAL|COMMITMENT/.test(upperL1);
+    const moneyTitle = /^\s*20\d{2}\s+(opex|capex\s*(sdp|im)|savings?|revenues?|rc|actuals?|commitments?)\s*$/i.test(String(label || ''));
+    if (!moneyCategory && !moneyTitle) return null;
     const combined = (catL2 + ' ' + label).replace(/\b(2)[\s\u00A0\u202F]+(0[23]\d)\b/g, '$1$2');
     const yearMatch = combined.match(/\b(202[6-9]|203[0-5])\b/);
     if (!yearMatch) return null;

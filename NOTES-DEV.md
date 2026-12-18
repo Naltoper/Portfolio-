@@ -19,7 +19,7 @@ Google Apps Script web app over the Airbus "S&S Topics" Google Sheet. The user w
 - **test/gas-runtime.mjs**: stand-ins for Apps Script services + workbook builders (`buildAirbusWorkbook`, fixtures in `test/fixtures/*.csv`). **test/run.mjs**: `check(name, fn)` list; run with `npm test`. Compare vm objects with `plain()` before `deepEqual`.
 
 ## Sheet model
-- Main tab: rows 1–4 are headers (row 2 category, row 3 sub-category/year, row 4 titles), data from row 5. Columns are found by title role (`ID`, `NAME`, `OWNER_3D`, `TOPIC_TYPE`, `FORUM`, …), never by position.
+- Main tab: rows 1–4 are headers (row 2 category, row 3 sub-category/year, row 4 titles), data from row 5. Columns are found by title role (`ID`, `NAME`, `OWNER_3D`, `TOPIC_TYPE`, `FORUM`, …), never by position. The per-year money columns (`2026 OPEX` … `2032 Commitments`) sit under the category `ACTUALS / COMMITMENTS` (was `BUDGET`).
 - BUDGET tab: same 4 header rows; `Topic ID S&S` links a line to a topic; the `Type` column (NRC OPEX, NRC CAPEX…) is the line type: one locked line per Type on creation, server refuses leaving a Type without a line.
 - Live table: year columns = sum of the topic's BUDGET lines per year, filtered by the k€ View (`BUDGET_ALL` or `BUDGET_TYPE:<type>`); Actuals/Commitments = main-tab columns of the current year. Frozen tabs keep main-tab year columns.
 - The page is drawn at `zoom: 0.9` (`--page-zoom`). Box sizes from `getBoundingClientRect` are zoomed, `scrollTop` is not: use `layoutRect(el)` when mixing them, and divide any vh/vw by `var(--page-zoom)`.

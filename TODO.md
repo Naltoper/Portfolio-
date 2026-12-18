@@ -45,7 +45,9 @@ Statuts : **Terminé** ou **Non fait**.
 | Edit table : les cases des lignes de topics prennent le style du petit tableau BUDGET | Terminé |
 | Page affichée à 90 % par défaut | Terminé |
 | Actuals / Commitments de l'année en cours vides sur le vrai Sheet : lecture des montants en texte et repli sur l'onglet BUDGET | Terminé |
-| Actuals / Commitments : vérifier sur le vrai Sheet (cause non reproduite en local) | Non fait |
+| Actuals / Commitments vides : la catégorie BUDGET de l'onglet principal est devenue ACTUALS / COMMITMENTS, l'appli la reconnaît | Terminé |
+| Edit table : cadre noir sur les cases modifiables (lignes de topics et petit tableau BUDGET) | Terminé |
+| Actuals / Commitments : vérifier sur le vrai Sheet | Non fait |
 
 ## Tests et mise en production
 
