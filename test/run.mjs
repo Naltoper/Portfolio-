@@ -1458,4 +1458,23 @@ check('the page unfolds BUDGET lines in the table and edits them in the topic vi
   assert.match(html, /tablePendingCount\(\)/);
 });
 
+check('the table adds up the BUDGET lines by year for the k€ View, and the page is drawn at 90%', () => {
+  const html = fs.readFileSync(path.join(appDir, 'Index.html'), 'utf8');
+  for (const name of ['budgetYearSums', 'syncAmountSource', 'syncMetricOptions', 'refreshBudgetAmounts', 'budgetFlowAmount', 'layoutRect']) {
+    assert.match(html, new RegExp('function ' + name + '\\('));
+  }
+  assert.match(html, /refreshBudgetAmounts\(projectId\)/);
+  const start = html.indexOf('function parseAmount(');
+  const end = html.indexOf('\n    }\n', start) + 6;
+  const parseAmount = new Function(html.slice(start, end) + '\nreturn parseAmount;')();
+  const cases = [[95, 95], ['', null], [null, null], ['1 234,5', 1234.5], ['1\u202F234', 1234], ['1,234.5', 1234.5],
+    ['12,000', 12000], ['3,5', 3.5], ['95 k€', 95], ['(12)', -12], ['-', null], ['n/a', null], [true, null]];
+  for (const [raw, want] of cases) assert.equal(parseAmount(raw), want, JSON.stringify(raw));
+  const css = fs.readFileSync(path.join(appDir, 'Styles.html'), 'utf8');
+  assert.match(css, /html \{ zoom: 0\.9; \}/);
+  assert.match(css, /--page-zoom: 0\.9;/);
+  assert.doesNotMatch(css.replace(/\/\*[\s\S]*?\*\//g, ''), /\d(vh|vw)(?! \/ var\(--page-zoom\))/, 'every vh/vw is divided by the zoom');
+  assert.match(css, /\.data-table\.is-grid-edit \.grid-input \{[^}]*border: 0;/);
+});
+
 console.log(process.exitCode ? 'Stopped on the first failed check.' : passed + ' checks passed.');
