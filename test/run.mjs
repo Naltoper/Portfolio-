@@ -216,7 +216,8 @@ check('topic roles do not fall back to a column number, and technical ids stay',
   const code = fs.readFileSync(path.join(appDir, 'Code.gs'), 'utf8');
   const html = fs.readFileSync(path.join(appDir, 'Index.html'), 'utf8');
   assert.equal(code.includes('V5_'), false);
-  assert.match(code, /V6_/);
+  assert.match(code, /const CACHE_VERSION = 'V\d+';/);
+  assert.equal(/'[A-Z_]+_V\d+_' \+/.test(code.replace("'PROP_SCHEMA_V6_' +", '')), false, 'every cache name uses CACHE_VERSION');
   assert.equal(code.includes('|| schema[0]'), false);
   assert.equal(code.includes('|| schema[1]'), false);
   assert.equal(html.includes('|| schema[1]'), false);
@@ -1475,6 +1476,26 @@ check('the table adds up the BUDGET lines by year for the k€ View, and the pag
   assert.match(css, /--page-zoom: 0\.9;/);
   assert.doesNotMatch(css.replace(/\/\*[\s\S]*?\*\//g, ''), /\d(vh|vw)(?! \/ var\(--page-zoom\))/, 'every vh/vw is divided by the zoom');
   assert.match(css, /\.data-table\.is-grid-edit \.grid-input \{[^}]*border: 0;/);
+});
+
+check('a column layout cached by an older Code.gs is dropped, so Actuals and Commitments show after a paste', () => {
+  const book = loadApp(buildAirbusWorkbook());
+  must(book.app.apiBootstrap(), 'first boot');
+  const current = [...book.state.props.keys()].filter(key => key.startsWith('PROP_SCHEMA_V7_'));
+  assert.ok(current.length, 'the column layout is kept in the script properties');
+  // What the previous Code.gs left: the same entry under its V6 name, and no V7 entry or cache yet.
+  current.forEach(key => {
+    book.state.props.set(key.replace('_V7_', '_V6_'), book.state.props.get(key));
+    book.state.props.delete(key);
+  });
+  book.state.cache.clear();
+  const boot = must(book.app.apiBootstrap(), 'boot after paste');
+  const actuals = boot.initialTab.schema.find(col => col.label === '2026 Actuals');
+  const commitments = boot.initialTab.schema.find(col => col.label === '2026 Commitments');
+  assert.equal(actuals.finYear, 2026);
+  assert.equal(actuals.finMetric, 'ACTUALS');
+  assert.equal(commitments.finMetric, 'COMMITMENTS');
+  assert.equal([...book.state.props.keys()].some(key => key.startsWith('PROP_SCHEMA_V6_')), false, 'the old copy is removed');
 });
 
 console.log(process.exitCode ? 'Stopped on the first failed check.' : passed + ' checks passed.');
