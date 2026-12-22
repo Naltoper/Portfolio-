@@ -1426,6 +1426,31 @@ check('a topic keeps a BUDGET line for each of its Types', () => {
   assert.equal(sheetCell(book.master, 'BUDGET', extra._row, TYPE_COL + 1).v, 'NRC OPEX');
 });
 
+check('an added BUDGET line can be deleted, never the line a topic keeps for its Type', () => {
+  const book = loadApp(buildAirbusWorkbook());
+  const data = must(book.app.apiGetBudgetLines({ force: true }), 'read');
+  const opex = data.lines.find(line => line.id === 'ES-0001' && line.v[TYPE_COL] === 'NRC OPEX');
+  const kept = book.app.apiSaveBudgetLines({ projectId: 'ES-0001', headerSig: data.headerSig, lines: [{ row: opex._row, remove: true }] });
+  assert.equal(kept.ok, false);
+  assert.match(kept.error, /only added lines can be deleted/);
+  const added = must(book.app.apiSaveBudgetLines({
+    projectId: 'ES-0001', headerSig: data.headerSig,
+    lines: [{ row: 0, values: { [TYPE_COL]: 'NRC OPEX', 1: '7' } }]
+  }), 'add a second NRC OPEX line');
+  const extra = added.lines.find(line => line._row !== opex._row && line.v[TYPE_COL] === 'NRC OPEX');
+  const below = data.lines.filter(line => line._row > extra._row).length;
+  const foreign = book.app.apiSaveBudgetLines({ projectId: 'ES-0002', headerSig: data.headerSig, lines: [{ row: extra._row, remove: true }] });
+  assert.equal(foreign.ok, false, 'a line of another topic is not deleted');
+  const rowsBefore = book.master.sheets.find(sheet => sheet.name === 'BUDGET').cells.length;
+  const done = must(book.app.apiSaveBudgetLines({ projectId: 'ES-0001', headerSig: data.headerSig, lines: [{ row: extra._row, remove: true }] }), 'delete');
+  assert.equal(done.removedRows, 1);
+  assert.equal(done.lines.length, 2);
+  assert.equal(book.master.sheets.find(sheet => sheet.name === 'BUDGET').cells.length, rowsBefore - 1);
+  assert.equal(below, 0);
+  const again = must(book.app.apiGetBudgetLines({}), 'read after delete');
+  assert.equal(again.lines.filter(line => line.id === 'ES-0001').length, 2, 'the cached tab is read again');
+});
+
 check('new BUDGET lines take the formulas, number formats and dropdowns of the last line, not its borders', () => {
   const book = buildAirbusWorkbook();
   const sheet = book.sheets.find(item => item.name === 'BUDGET');
