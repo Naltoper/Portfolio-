@@ -3410,15 +3410,18 @@ const BudgetModule = (() => {
   }
 
   // Writes one topic's lines. The caller holds the script lock.
-  // lines: [{ row, base: { colIdx: value }, values: { colIdx: value } }]; row 0 is a new line.
+  // lines: [{ row, base: { colIdx: value }, values: { colIdx: value } }]; row 0 is a new line;
+  // { row, remove: true } deletes that sheet row (only a line added to the topic, never
+  // the first line of a Type, which every topic keeps).
   // A line's type may change only while another line of the topic keeps it.
-  function assertTypesKept_(sheet, lastCol, idCol, typeCol, typeLabel, projectId, typeChanges) {
+  function assertTypesKept_(sheet, lastCol, idCol, typeCol, typeLabel, projectId, typeChanges, removedRows) {
     const current = readTopicLines_(sheet, lastCol, idCol, projectId);
     const label = v => String(v == null ? '' : v).trim();
     const before = {};
     current.forEach(line => { const t = label(line.v[typeCol]); if (t) before[t] = true; });
     const after = {};
     current.forEach(line => {
+      if (removedRows && removedRows[line._row]) return;
       const t = Object.prototype.hasOwnProperty.call(typeChanges, line._row) ? label(typeChanges[line._row]) : label(line.v[typeCol]);
       if (t) after[t] = true;
     });
@@ -3448,8 +3451,11 @@ const BudgetModule = (() => {
     const categoryAccess = CategoryAccess.readMap();
     const want = String(projectId).trim().toUpperCase();
 
-    const updates = (lines || []).filter(line => line && Number(line.row) >= APP_CONFIG.ROWS.DATA_START);
-    let additions = (lines || []).filter(line => line && !(Number(line.row) >= APP_CONFIG.ROWS.DATA_START));
+    const removals = createTopic ? [] : (lines || []).filter(line => line && line.remove && Number(line.row) >= APP_CONFIG.ROWS.DATA_START);
+    const removedRows = {};
+    removals.forEach(line => { removedRows[Number(line.row)] = true; });
+    const updates = (lines || []).filter(line => line && !line.remove && Number(line.row) >= APP_CONFIG.ROWS.DATA_START && !removedRows[Number(line.row)]);
+    let additions = (lines || []).filter(line => line && !line.remove && !(Number(line.row) >= APP_CONFIG.ROWS.DATA_START));
     if (createTopic) {
       const types = typeCol >= 0 ? (columns[typeCol].options || []) : [];
       const has = {};
@@ -3507,6 +3513,32 @@ const BudgetModule = (() => {
         if (changes.length) pending.push({ row: Number(line.row), changes });
       });
     }
+    if (removals.length) {
+      // Only an added line goes: the topic keeps the first line of each Type
+      // (or its first line when the tab has no Type column).
+      const current = readTopicLines_(sheet, lastCol, idCol, projectId);
+      const kept = {};
+      const seen = {};
+      current.forEach((line, i) => {
+        const t = typeCol >= 0 ? String(line.v[typeCol] == null ? '' : line.v[typeCol]).trim() : '';
+        if (typeCol >= 0 ? (t && !seen[t]) : i === 0) { kept[line._row] = true; if (t) seen[t] = true; }
+      });
+      const byRow = {};
+      current.forEach(line => { byRow[line._row] = line; });
+      removals.forEach(line => {
+        const row = Number(line.row);
+        const found = byRow[row];
+        if (!found) { conflicts.push('row ' + row + ' no longer belongs to ' + projectId); return; }
+        if (kept[row]) {
+          throw new Error('Row ' + row + ' is the line every topic keeps' + (typeCol >= 0 ? ' for its ' + columns[typeCol].label + ' "' + String(found.v[typeCol]).trim() + '"' : '') + ': only added lines can be deleted. Nothing was saved.');
+        }
+        columns.forEach(col => {
+          if (col.idx === idCol) return;
+          const v = found.v[col.idx];
+          if (v !== '' && v != null) CategoryAccess.assertCanEdit(effectiveUser, col, categoryAccess);
+        });
+      });
+    }
     if (conflicts.length) {
       CacheHelper.remove(CACHE_KEYS.BUDGET_TAB);
       throw new Error('Conflict detected on the BUDGET tab — ' + conflicts.join(', ') + '. Nothing was overwritten; click Refresh and re-apply your change.');
@@ -3526,7 +3558,9 @@ const BudgetModule = (() => {
       pending.forEach(item => item.changes.forEach(change => {
         if (change.c === typeCol) typeChanges[item.row] = change.value;
       }));
-      if (Object.keys(typeChanges).length) assertTypesKept_(sheet, lastCol, idCol, typeCol, columns[typeCol].label, projectId, typeChanges);
+      if (Object.keys(typeChanges).length || removals.length) {
+        assertTypesKept_(sheet, lastCol, idCol, typeCol, columns[typeCol].label, projectId, typeChanges, removedRows);
+      }
     }
 
     pending.forEach(item => writeSpans_(sheet, item.row, item.changes));
@@ -3574,15 +3608,21 @@ const BudgetModule = (() => {
       }
     }
 
-    if (pending.length || additions.length) SpreadsheetApp.flush();
+    // Deleted last, from the bottom up, so the row numbers above stay right.
+    removals.map(line => Number(line.row)).sort((a, b) => b - a).forEach(row => sheet.deleteRow(row));
+
+    if (pending.length || additions.length || removals.length) SpreadsheetApp.flush();
     const fresh = readTopicLines_(sheet, lastCol, idCol, projectId);
-    if (pending.length || additions.length) patchCache_(projectId, fresh, sig);
+    // A deleted row moves every line below it up: the whole cached tab is stale.
+    if (removals.length) CacheHelper.remove(CACHE_KEYS.BUDGET_TAB);
+    else if (pending.length || additions.length) patchCache_(projectId, fresh, sig);
     return {
       projectId,
       headerSig: sig,
       lines: fresh,
       changedRows: pending.length,
-      addedRows: additions.length
+      addedRows: additions.length,
+      removedRows: removals.length
     };
   }
 

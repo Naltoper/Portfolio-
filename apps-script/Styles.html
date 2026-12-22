@@ -502,13 +502,17 @@
   #pmBudgetBody .budget-table { width: 100%; table-layout: fixed; }
   #pmBudgetBody .budget-table th, #pmBudgetBody .budget-table td { padding: 5px 3px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   #pmBudgetBody .budget-table thead th { font-size: 10.5px; }
-  #pmBudgetBody .budget-table th.budget-row-col, #pmBudgetBody .budget-table td.budget-row-col { width: 52px; padding-left: 8px; }
+  #pmBudgetBody .budget-table th.budget-act-col, #pmBudgetBody .budget-table td.budget-act-col { padding: 0; text-align: center; overflow: visible; }
+  .budget-table tr.is-new td:first-child { box-shadow: inset 3px 0 0 var(--brand-green); }
+  .budget-table tr.is-removed td:not(.budget-act-col) { text-decoration: line-through; color: var(--text-muted); background: var(--red-soft); }
   #pmBudgetBody .budget-table th.num, #pmBudgetBody .budget-table td.num { text-align: right; }
   .budget-remove {
-    margin-left: 6px; width: 18px; height: 18px; padding: 0; border: 0; border-radius: 50%;
+    width: 18px; height: 18px; padding: 0; border: 0; border-radius: 50%;
     background: transparent; color: var(--text-muted); cursor: pointer; font-size: 11px; line-height: 18px;
   }
   .budget-remove:hover { background: var(--red-soft); color: var(--red-text); }
+  .budget-remove.is-undo { color: var(--brand-blue); }
+  .budget-remove.is-undo:hover { background: var(--brand-blue-soft); color: var(--brand-blue); }
   .budget-sec-body { padding: 16px 18px; }
   .budget-actions { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin-top: 12px; }
   .budget-hint { font-size: 12px; color: var(--text-muted); }

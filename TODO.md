@@ -32,6 +32,8 @@ Statuts : **Terminé** ou **Non fait**.
 | Ne plus copier les bordures (contours noirs) sur les lignes BUDGET ajoutées | Terminé |
 | Mettre à jour le Sheet : ajouter dans l'onglet BUDGET la nouvelle colonne de type, avec sa liste déroulante, qui remplace le Forum comme type de ligne | Terminé |
 | Le type de ligne BUDGET est la colonne Type (au lieu de Forum) ; le Forum devient une colonne ordinaire | Terminé |
+| Fiche topic, BUDGET tab : retirer la colonne « Row » | Terminé |
+| Fiche topic, BUDGET tab : supprimer les lignes ajoutées (jamais la ligne par défaut de chaque Type) | Terminé |
 | Ajouter les Types manquants aux topics déjà existants | Non fait |
 | Mettre à jour la structure de test de l'onglet BUDGET avec l'export réel des en-têtes (position de la colonne Type) | Non fait |
 

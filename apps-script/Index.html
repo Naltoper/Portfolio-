@@ -4118,7 +4118,7 @@
       return ((data && data.columns) || []).filter(col => col.idx !== data.idCol);
     }
 
-    function budgetHeadHtml(cols, showRow) {
+    function budgetHeadHtml(cols, showRow, withActions) {
       const groups = [];
       cols.forEach(col => {
         const title = col.catL2 || '';
@@ -4129,11 +4129,12 @@
       const groupRow = groups.some(g => g.title)
         ? '<tr class="budget-group-row">' + (showRow ? '<th class="budget-row-col"></th>' : '') +
             groups.map(g => '<th colspan="' + g.span + '">' + escHtml(g.title) + '</th>').join('') +
+            (withActions ? '<th class="budget-act-col"></th>' : '') +
           '</tr>'
         : '';
       const labelRow = '<tr>' + (showRow ? '<th class="budget-row-col">Row</th>' : '') + cols.map(col =>
         '<th class="' + (col.type === 'number' ? 'num' : '') + '" title="' + escAttr('Column ' + col.colLetter + ' · ' + col.label) + '">' + escHtml(col.label) + '</th>'
-      ).join('') + '</tr>';
+      ).join('') + (withActions ? '<th class="budget-act-col"></th>' : '') + '</tr>';
       return '<thead>' + groupRow + labelRow + '</thead>';
     }
 
@@ -4174,18 +4175,28 @@
       return '<input type="text" class="f-control budget-input" ' + attrs + ' value="' + escAttr(str) + '">';
     }
 
-    function budgetRowsHtml(data, lines, editable, showRow, inlineKey) {
+    // An added line can be deleted; the first line of each Type (or the topic's
+    // first line when the tab has no Type column) is the default one and stays.
+    function budgetLineDeletable(data, line, li, lines) {
+      if (line.locked || line.fixedType) return false;
+      if (data.typeCol < 0 && lines.findIndex(l => !l.isNew) === li) return false;
+      return Boolean(line.isNew || line.row);
+    }
+
+    function budgetRowsHtml(data, lines, editable, showRow, inlineKey, withActions) {
       const cols = budgetViewColumns(data);
       return lines.map((line, li) => {
         const label = line.row ? String(line.row) : (line.locked ? 'Saving…' : 'New');
-        const remove = editable && line.isNew && !line.fixedType
-          ? '<button type="button" class="budget-remove" title="Remove this new line" onclick="removeModalBudgetLine(' + li + ')">✕</button>'
+        const remove = editable && budgetLineDeletable(data, line, li, lines)
+          ? (line.removed
+            ? '<button type="button" class="budget-remove is-undo" title="Keep this line" onclick="removeModalBudgetLine(' + li + ')">↺</button>'
+            : '<button type="button" class="budget-remove" title="' + (line.isNew ? 'Remove this new line' : 'Delete this line from the BUDGET tab (on Save)') + '" onclick="removeModalBudgetLine(' + li + ')">✕</button>')
           : '';
         const cells = cols.map(col => {
           const val = budgetCellValue(line, col.idx);
           const formula = (line.f || []).indexOf(col.idx) !== -1;
           const fixed = Boolean(line.fixedType && col.idx === data.typeCol);
-          const canCell = editable && !line.locked && !formula && !fixed && canUserEditCategory(col.catL1);
+          const canCell = editable && !line.locked && !line.removed && !formula && !fixed && canUserEditCategory(col.catL1);
           const cls = ((col.type === 'number' ? 'num' : '') + (formula ? ' is-formula' : '') + (fixed && editable ? ' is-fixed-type' : '')).trim();
           const tip = formula ? 'Sheet formula' : (fixed && editable ? 'One line per ' + col.label.toLowerCase() + ': this line keeps its ' + col.label.toLowerCase() : '');
           if (inlineKey && line.row && !line.locked && !formula && !fixed && col.type !== 'checkbox' && canUserEditCategory(col.catL1)) {
@@ -4194,27 +4205,31 @@
           return '<td' + (cls ? ' class="' + cls + '"' : '') + (tip ? ' title="' + escAttr(tip) + '"' : '') + '>' +
             (canCell ? budgetControl(col, val, li) : budgetPlain(col, val)) + '</td>';
         }).join('');
-        const rowCell = showRow ? '<td class="budget-row-col">' + escHtml(label) + remove + '</td>' : '';
-        return '<tr' + (line.isNew ? ' class="is-new"' : '') + '>' + rowCell + cells + '</tr>';
+        const rowCell = showRow ? '<td class="budget-row-col">' + escHtml(label) + '</td>' : '';
+        const actCell = withActions ? '<td class="budget-act-col">' + remove + '</td>' : '';
+        const cls = ((line.isNew ? 'is-new' : '') + (line.removed ? ' is-removed' : '')).trim();
+        return '<tr' + (cls ? ' class="' + cls + '"' : '') + (line.removed ? ' title="Deleted from the BUDGET tab when you save"' : '') + '>' + rowCell + cells + actCell + '</tr>';
       }).join('');
     }
 
     // compact: the fold-out under a table row, without the sheet row number.
     // inlineKey: the fold-out of that topic in Edit table mode, edited in place.
     // Topic view: amounts take less room than lists and text, and the line fits the window.
-    function budgetColgroupHtml(cols) {
+    function budgetColgroupHtml(cols, withActions) {
       const weight = col => (col.type === 'number' ? 1 : 1.9);
       const total = cols.reduce((sum, col) => sum + weight(col), 0) || 1;
-      return '<colgroup><col style="width:52px">' +
+      return '<colgroup>' +
         cols.map(col => '<col style="width:' + (weight(col) * 100 / total).toFixed(3) + '%">').join('') +
+        (withActions ? '<col style="width:30px">' : '') +
         '</colgroup>';
     }
 
     function budgetTableHtml(data, lines, editable, compact, inlineKey) {
+      const withActions = !compact && editable;
       return '<div class="budget-table-wrap"><table class="budget-table' + (compact ? ' is-compact' : '') + '">' +
-        (compact ? '' : budgetColgroupHtml(budgetViewColumns(data))) +
-        budgetHeadHtml(budgetViewColumns(data), !compact) +
-        '<tbody>' + budgetRowsHtml(data, lines, editable, !compact, inlineKey || '') + '</tbody></table></div>';
+        (compact ? '' : budgetColgroupHtml(budgetViewColumns(data), withActions)) +
+        budgetHeadHtml(budgetViewColumns(data), false, withActions) +
+        '<tbody>' + budgetRowsHtml(data, lines, editable, false, inlineKey || '', withActions) + '</tbody></table></div>';
     }
 
     function budgetStatusNote() {
@@ -4392,7 +4407,7 @@
     function markModalBudgetDirty() {
       const mb = STATE.modal.budget;
       if (!mb) return;
-      mb.dirty = mb.lines.some(line => line.isNew || Object.keys(line.values).length > 0) || Boolean(mb.touched);
+      mb.dirty = mb.lines.some(line => line.isNew || line.removed || Object.keys(line.values).length > 0) || Boolean(mb.touched);
       recomputeModalDirty();
     }
 
@@ -4436,10 +4451,15 @@
       }
     }
 
+    // A new line goes at once; a saved added line is marked, and deleted from
+    // the BUDGET tab on Save (a second click keeps it).
     function removeModalBudgetLine(li) {
       const mb = STATE.modal.budget;
-      if (!mb || !mb.lines[li] || !mb.lines[li].isNew || mb.lines[li].fixedType) return;
-      mb.lines.splice(li, 1);
+      const data = STATE.budget.data;
+      const line = mb && mb.lines[li];
+      if (!line || !data || !modalBudgetEditable() || !budgetLineDeletable(data, line, li, mb.lines)) return;
+      if (line.isNew) mb.lines.splice(li, 1);
+      else line.removed = !line.removed;
       if (STATE.modal.mode === 'CREATE') mb.touched = true;
       markModalBudgetDirty();
       renderModalBudget();
@@ -4454,6 +4474,10 @@
       const out = [];
       mb.lines.forEach(line => {
         if (line.locked) return;
+        if (line.removed) {
+          if (line.row) out.push({ row: line.row, remove: true });
+          return;
+        }
         if (line.isNew) {
           out.push({ row: 0, values: Object.assign({}, line.values) });
           return;
@@ -4480,6 +4504,11 @@
       const before = budgetLinesFor(projectId).slice();
       const next = before.map(line => Object.assign({}, line, { v: line.v.slice() }));
       lines.forEach(change => {
+        if (change.remove) {
+          const at = next.findIndex(line => line._row === change.row);
+          if (at !== -1) next.splice(at, 1);
+          return;
+        }
         if (change.row) {
           const target = next.find(line => line._row === change.row);
           if (target) Object.keys(change.values).forEach(k => { target.v[k] = change.values[k]; });
@@ -4498,6 +4527,8 @@
       try {
         const res = await callServer('apiSaveBudgetLines', { projectId: projectId, headerSig: headerSig, lines: lines });
         setBudgetLinesFor(projectId, res.lines || [], res.headerSig);
+        // A deleted row moves the lines below it up: read the tab again for the new row numbers.
+        if (res.removedRows) { STATE.budget.fresh = false; loadBudget(true); }
       } catch (err) {
         setBudgetLinesFor(projectId, before, null);
         const msg = err.message || String(err);
