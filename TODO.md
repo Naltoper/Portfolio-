@@ -52,6 +52,24 @@ Statuts : **Terminé** ou **Non fait**.
 | Actuals / Commitments toujours vides après collage : l'appli réutilisait les colonnes gardées en cache par l'ancien code ; les caches portent maintenant la version du code | Terminé |
 | Actuals / Commitments : vérifier sur le vrai Sheet | Non fait |
 
+## FAQ
+
+| Tâche | Statut |
+| --- | --- |
+| Bouton « FAQ » dans la barre du haut, relié à l'onglet FAQ (user, Timestamp, Question, Answer) | Terminé |
+| Poser une question (email et date écrits), recherche, questions en attente de réponse | Terminé |
+| Réponse, modification et suppression par les administrateurs | Terminé |
+| Vérifier sur le vrai Sheet (format de la date, droits d'écriture sur l'onglet FAQ) | Non fait |
+
+## Appels lents au Sheet
+
+| Tâche | Statut |
+| --- | --- |
+| Passer l'appli en revue avec un délai simulé (`--delay`) | Terminé |
+| Montants en cours de lecture : barre animée dans le tableau, la ligne TOTAL et les cartes k€ (au lieu de « … » ou 0) | Terminé |
+| Gel d'un jalon sans voile bloquant (progression sur la carte du jalon) | Terminé |
+| Demo Settings : garder le voile (le périmètre change les droits de toute la page) | Terminé |
+
 ## Tests et mise en production
 
 | Tâche | Statut |

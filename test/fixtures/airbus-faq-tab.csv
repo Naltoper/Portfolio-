@@ -1,0 +1,7 @@
+,,,
+FAQ,,,
+FAQ,,,
+user,Timestamp,Question,Answer
+alex.durand@example.com,2026-12-01 09:12:00,How do I add a budget line to a topic?,"Open the topic, go to the BUDGET tab section and click ""+ Add budget line"". Choose its Type, fill the years, then Save Changes."
+morgan.petit@example.com,2026-12-03 14:40:00,Why can't I edit some cells?,"Cells with a formula, and categories set to view only by an administrator, cannot be edited."
+robin.leroy@example.com,2026-12-10 11:05:00,Who validates the arbitration levels?,

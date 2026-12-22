@@ -11,6 +11,7 @@ import { buildAirbusWorkbook, buildWorkbook, createRuntime, SAMPLE_PROJECTS } fr
 
 const appDir = new URL('../apps-script/', import.meta.url);
 const port = Number(process.env.PORT || 8767);
+const RPC_DELAY_MS = Math.max(0, Number(process.env.RPC_DELAY_MS || 0));
 
 const RPC_FUNCTIONS = [
   'apiBootstrap',
@@ -24,7 +25,9 @@ const RPC_FUNCTIONS = [
   'apiSetCategoryAccess',
   'apiSearchPeople',
   'apiGetBudgetLines',
-  'apiSaveBudgetLines'
+  'apiSaveBudgetLines',
+  'apiGetFaq',
+  'apiFaqAction'
 ];
 
 function loadApp(workbook) {
@@ -124,13 +127,16 @@ const server = http.createServer((req, res) => {
         sendJson(res, 400, { ok: false, error: 'Unknown server function.' });
         return;
       }
-      try {
-        const fn = apps[kind][body.fn];
-        const result = Object.prototype.hasOwnProperty.call(body, 'payload') ? fn(body.payload) : fn();
-        sendJson(res, 200, result);
-      } catch (err) {
-        sendJson(res, 500, { ok: false, error: 'The preview server could not complete that action.' });
-      }
+      // RPC_DELAY_MS makes every call as slow as the Airbus sheet can be.
+      setTimeout(() => {
+        try {
+          const fn = apps[kind][body.fn];
+          const result = Object.prototype.hasOwnProperty.call(body, 'payload') ? fn(body.payload) : fn();
+          sendJson(res, 200, result);
+        } catch (err) {
+          sendJson(res, 500, { ok: false, error: 'The preview server could not complete that action.' });
+        }
+      }, RPC_DELAY_MS);
     });
     return;
   }

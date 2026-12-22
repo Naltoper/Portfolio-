@@ -1015,6 +1015,8 @@ export const AIRBUS_STRUCTURE_CSV = path.join(path.dirname(fileURLToPath(import.
  */
 export const AIRBUS_BUDGET_CSV = path.join(path.dirname(fileURLToPath(import.meta.url)), 'fixtures', 'airbus-budget-tab.csv');
 export const AIRBUS_BUDGET_SHEET_ID = 2001;
+export const AIRBUS_FAQ_CSV = path.join(path.dirname(fileURLToPath(import.meta.url)), 'fixtures', 'airbus-faq-tab.csv');
+export const AIRBUS_FAQ_SHEET_ID = 2002;
 
 export function parseCsv(text) {
   const rows = [];
@@ -1178,7 +1180,21 @@ function buildAirbusBudgetSheet(workbook) {
   return sheet;
 }
 
-export function buildAirbusWorkbook({ withSystemSheets = true, topics, withBudgetTab = true } = {}) {
+export function readAirbusFaqTab() {
+  const rows = parseCsv(fs.readFileSync(AIRBUS_FAQ_CSV, 'utf8'));
+  return { top: rows[0], title: rows[1], groups: rows[2], headers: rows[3], entries: rows.slice(4).filter(row => row.some(value => value !== '')) };
+}
+
+// The FAQ tab: "FAQ" on rows 2 and 3, titles on row 4, one question per row.
+function buildAirbusFaqSheet(workbook) {
+  const tab = readAirbusFaqTab();
+  const sheet = { workbook, name: 'FAQ', sheetId: AIRBUS_FAQ_SHEET_ID, hidden: false, maxRows: 1000, cells: [], merges: [] };
+  [tab.top, tab.title, tab.groups, tab.headers].forEach((line, i) => putPlainRow(sheet, i + 1, line.slice()));
+  tab.entries.forEach((values, index) => putPlainRow(sheet, 5 + index, values.slice()));
+  return sheet;
+}
+
+export function buildAirbusWorkbook({ withSystemSheets = true, topics, withBudgetTab = true, withFaqTab = true } = {}) {
   const structure = readAirbusStructure();
   const width = structure.headers.length;
   const workbook = {
@@ -1232,6 +1248,7 @@ export function buildAirbusWorkbook({ withSystemSheets = true, topics, withBudge
   }
   workbook.sheets.push(main);
   if (withBudgetTab) workbook.sheets.push(buildAirbusBudgetSheet(workbook));
+  if (withFaqTab) workbook.sheets.push(buildAirbusFaqSheet(workbook));
 
   if (withSystemSheets) {
     const seq = dataRows.reduce((max, row) => {
