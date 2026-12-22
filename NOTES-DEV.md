@@ -2,7 +2,7 @@
 
 Google Apps Script web app over the Airbus "S&S Topics" Google Sheet. The user writes in French or English: answer in the language of their last message.
 
-## Rules (also in RULES.md)
+## Rules (also in RULES.md). Read this file at the start of each session.
 - Never open a pull request. After every commit, push at once to the working branch.
 - Only `apps-script/Code.gs`, `Index.html` and `Styles.html` ship: the user pastes them by hand into the Airbus Apps Script. Never add a file under `apps-script/`. Tests, preview, docs may change.
 - The repo is public and the Airbus data is "Airbus Amber": never commit real Airbus data. Fixtures keep the real structure with fictional values.
