@@ -124,6 +124,7 @@ check('Index.html pulls Styles in, and both client scripts parse', () => {
   const refreshFn = html.match(/async function refreshCurrentTab\(\) \{[\s\S]*?\n    \}/);
   assert.ok(refreshFn);
   assert.equal(refreshFn[0].includes('setBusy'), false);
+  assert.equal(refreshFn[0].includes('Data synchronized'), false, 'the panel says Done, no extra message');
   assert.match(refreshFn[0], /runInitialLiveSync\(\)/);
   assert.match(refreshFn[0], /loadRemainingRows\(\)/);
   assert.match(html, /is-year-line/);
@@ -1542,6 +1543,7 @@ check('the FAQ tab keeps its structure and reads one question per row', () => {
   assert.equal(data.entries[0].user, 'alex.durand@example.com');
   assert.match(data.entries[0].answer, /Add budget line/);
   assert.equal(data.entries[2].answer, '');
+  assert.equal(data.entries[0].timestamp, '2026-12-01 09:12:00', 'a timestamp written as text stays as written');
   assert.equal(must(book.app.apiGetFaq({}), 'cached')._fromCache, true);
   const none = loadApp(buildAirbusWorkbook({ withFaqTab: false }));
   assert.equal(must(none.app.apiGetFaq({ force: true }), 'no tab').available, false);
@@ -1557,7 +1559,10 @@ check('anyone asks a FAQ question; only administrators answer or delete, on the 
   assert.equal(mine.row, 8);
   assert.equal(mine.question, 'Where is the BUDGET tab?');
   assert.ok(mine.user.includes('@'), 'the email of the person who asked');
-  assert.ok(mine.timestamp, 'the time it was asked');
+  assert.match(mine.timestamp, /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/, 'the day and time it was asked, to the second');
+  assert.equal(sheetCell(book.master, 'FAQ', 8, 2).nf, 'yyyy-mm-dd hh:mm:ss', 'the sheet shows the time too');
+  const reread = must(book.app.apiGetFaq({ force: true }), 'read again through the Sheets API');
+  assert.equal(reread.entries.find(e => e.row === 8).timestamp, mine.timestamp, 'same day and time from both readers');
   assert.equal(mine.answer, '');
   const denied = book.app.apiFaqAction({ action: 'ANSWER', row: 8, question: mine.question, answer: 'Here.' });
   assert.equal(denied.ok, false);
@@ -1580,18 +1585,43 @@ check('slow sheet calls: the page shows them and keeps working (FAQ, pending amo
   assert.match(html, /id="btnFaq"[^>]*onclick="openFaqModal\(\)"/, 'FAQ button in the top bar');
   assert.match(html, /callServer\('apiGetFaq'/);
   assert.match(html, /callServer\('apiFaqAction'/);
-  // Year amounts not read yet show a pulsing bar, not a 0, in cells, totals and the k€ cards.
-  assert.match(html, /const AMOUNT_PENDING_HTML = '<span class="amount-pending"/);
+  // Year amounts not read yet stay blank (never a 0) in cells, totals and the k€ cards.
+  assert.match(html, /const AMOUNT_PENDING_HTML = '<span class="num-zero"><\/span>'/);
   assert.match(html, /amountsPendingNow\(\) \? AMOUNT_PENDING_HTML/);
   assert.match(html, /setKpiMoney\('kpiY1Value'/);
-  // Freezing a milestone no longer covers the app with the busy veil.
+  // Freezing a milestone hides the card's buttons; the app stays usable.
   const freeze = html.slice(html.indexOf('async function triggerMilestoneAction'), html.indexOf('async function loadAdminUsers'));
-  assert.equal(/setBusy\(true/.test(freeze), false);
   assert.match(freeze, /STATE\.milestoneBusy\[milestoneId\]/);
   // Topic view BUDGET: no Row column, a delete button for added lines only.
   assert.match(html, /function budgetLineDeletable\(data, line, li, lines\)/);
   assert.match(html, /budgetHeadHtml\(budgetViewColumns\(data\), false, withActions\)/);
   assert.match(html, /if \(line\.row\) out\.push\(\{ row: line\.row, remove: true \}\)/);
+});
+
+check('every loading and saving shows bottom right, and only there', () => {
+  const html = fs.readFileSync(path.join(appDir, 'Index.html'), 'utf8');
+  const css = fs.readFileSync(path.join(appDir, 'Styles.html'), 'utf8');
+  // One panel in the bottom-right corner, under the messages.
+  assert.match(html, /<div class="corner-stack">\s*<div id="toastStack" class="toast-stack"><\/div>\s*<div id="activityDock"/);
+  assert.match(css, /\.corner-stack \{ position: fixed; right: 24px; bottom: 24px;/);
+  // Every server call the page makes has its line, or runs its own (row paging).
+  const labels = html.slice(html.indexOf('const ACTIVITY_LABELS = {'), html.indexOf('function activityStart('));
+  const called = [...new Set([...html.matchAll(/callServer\('(api[A-Za-z]+)'/g)].map(m => m[1]))];
+  assert.ok(called.length >= 14, 'found the server calls');
+  called.forEach(fn => {
+    if (fn === 'apiLoadMoreRows') return;
+    assert.match(labels, new RegExp('\\b' + fn + ': '), fn + ' shows in the activity panel');
+  });
+  assert.match(html, /const act = activityStart\('rows', rowsActivityLabel\(\)\)/);
+  // A finished line says Done (or Failed), then goes.
+  assert.match(html, /\(a\.state === 'done' \? 'Done' : 'Failed'\)/);
+  assert.match(html, /a\.el\.classList\.add\('is-leaving'\)/);
+  // Nothing else on the page shows loading or saving.
+  ['setBusy(', 'busyVeil', 'sheet-save-witness', 'sync-inline-spinner', 'budget-spinner', 'amount-pending',
+    'Loading the rest of the topics', 'Synchronizing with Master Sheet', 'Searching directory', "'Saving…'", 'Saving to the sheet'
+  ].forEach(text => assert.equal(html.includes(text), false, text + ' is gone'));
+  assert.equal(/class="spinner"/.test(html), false, 'no full-screen spinner');
+  assert.equal(css.includes('.busy-veil'), false);
 });
 
 console.log(process.exitCode ? 'Stopped on the first failed check.' : passed + ' checks passed.');

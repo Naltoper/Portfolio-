@@ -45,26 +45,46 @@ function cellHasContent(cell) {
   return cell.v !== '' && cell.v !== null && cell.v !== undefined;
 }
 
+// Dates made inside the vm come from another realm: test the tag, not instanceof.
+function isDate(value) {
+  return Object.prototype.toString.call(value) === '[object Date]';
+}
+
 function dateSerial(value) {
   const utc = Date.UTC(value.getFullYear(), value.getMonth(), value.getDate());
   return Math.round((utc - Date.UTC(1899, 11, 30)) / 86400000);
 }
 
+// dateTimeRenderOption SERIAL_NUMBER: whole days plus the time of day as a
+// fraction, counted on the clock of the spreadsheet's time zone, as Sheets does.
+function dateTimeSerial(value, timeZone) {
+  const parts = {};
+  new Intl.DateTimeFormat('en-GB', {
+    timeZone: timeZone || 'Europe/Paris', year: 'numeric', month: '2-digit', day: '2-digit',
+    hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23'
+  }).formatToParts(value).forEach(p => { parts[p.type] = Number(p.value); });
+  const utc = Date.UTC(parts.year, parts.month - 1, parts.day, parts.hour, parts.minute, parts.second);
+  return (utc - Date.UTC(1899, 11, 30)) / 86400000;
+}
+
 function displayOf(cell) {
   if (!cell || cell.v === null || cell.v === undefined || cell.v === '') return '';
-  if (cell.v instanceof Date) {
+  if (isDate(cell.v)) {
     const y = cell.v.getFullYear();
     const m = String(cell.v.getMonth() + 1).padStart(2, '0');
     const d = String(cell.v.getDate()).padStart(2, '0');
-    return y + '-' + m + '-' + d;
+    if (!/h/i.test(cell.nf || '')) return y + '-' + m + '-' + d;
+    const t = [cell.v.getHours(), cell.v.getMinutes(), cell.v.getSeconds()].map(n => String(n).padStart(2, '0')).join(':');
+    return y + '-' + m + '-' + d + ' ' + t;
   }
   if (typeof cell.v === 'boolean') return cell.v ? 'TRUE' : 'FALSE';
   return String(cell.v);
 }
 
-function rawOf(cell, render) {
+function rawOf(cell, render, timeZone) {
   if (!cell) return '';
   if (render === 'FORMULA' && cell.f) return cell.f;
+  if (render === 'SERIAL' && isDate(cell.v)) return dateTimeSerial(cell.v, timeZone);
   if (cell.v instanceof Date) {
     return render === 'FORMATTED' ? displayOf(cell) : dateSerial(cell.v);
   }
@@ -204,6 +224,12 @@ export function createRuntime(files, options = {}) {
         }
         return out;
       },
+      setNumberFormat(format) {
+        for (let r = 0; r < numRows; r++) {
+          for (let c = 0; c < numCols; c++) ensureCell(sheet, row + r, col + c).nf = format;
+        }
+        return range;
+      },
       setNumberFormats(formats) {
         for (let r = 0; r < numRows; r++) {
           for (let c = 0; c < numCols; c++) ensureCell(sheet, row + r, col + c).nf = formats[r][c];
@@ -306,7 +332,7 @@ export function createRuntime(files, options = {}) {
     const out = [];
     for (let r = 0; r < numRows; r++) {
       const line = [];
-      for (let c = 0; c < numCols; c++) line.push(rawOf(readCell(sheet, row + r, col + c), render));
+      for (let c = 0; c < numCols; c++) line.push(rawOf(readCell(sheet, row + r, col + c), render, sheet.workbook && sheet.workbook.timeZone));
       out.push(line);
     }
     return out;
@@ -622,6 +648,7 @@ export function createRuntime(files, options = {}) {
           day: '2-digit',
           hour: '2-digit',
           minute: '2-digit',
+          second: '2-digit',
           hourCycle: 'h23'
         });
         const parts = {};
@@ -631,7 +658,8 @@ export function createRuntime(files, options = {}) {
           .replace('MM', parts.month)
           .replace('dd', parts.day)
           .replace('HH', parts.hour)
-          .replace('mm', parts.minute);
+          .replace('mm', parts.minute)
+          .replace('ss', parts.second);
       }
     },
     SpreadsheetApp: {
@@ -745,7 +773,8 @@ export function createRuntime(files, options = {}) {
             const workbook = state.workbooks.get(id);
             const render = options.valueRenderOption === 'FORMULA'
               ? 'FORMULA'
-              : (options.valueRenderOption === 'FORMATTED_VALUE' ? 'FORMATTED' : 'RAW');
+              : (options.valueRenderOption === 'FORMATTED_VALUE' ? 'FORMATTED'
+                : (options.dateTimeRenderOption === 'SERIAL_NUMBER' ? 'SERIAL' : 'RAW'));
             return { values: valuesFor(workbook, range, render) };
           },
           batchGet(id, request) {

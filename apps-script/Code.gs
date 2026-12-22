@@ -3732,8 +3732,26 @@ const FaqModule = (() => {
     return v == null ? '' : String(v).trim();
   }
 
-  // grid: the tab's display values from row 1.
-  function packed_(title, grid) {
+  const STAMP_FORMAT = 'yyyy-MM-dd HH:mm:ss';
+
+  // Timestamp with hours, minutes and seconds, whatever the column's format:
+  // a Date (SpreadsheetApp), a day serial (Sheets API), or text kept as written.
+  function stamp_(value, tz) {
+    if (value === null || value === undefined || value === '') return '';
+    if (Object.prototype.toString.call(value) === '[object Date]') {
+      return isNaN(value.getTime()) ? '' : Utilities.formatDate(value, tz, STAMP_FORMAT);
+    }
+    if (typeof value === 'number' && isFinite(value) && value > 1) {
+      // A serial counts days from 1899-12-30 in the sheet's own time zone:
+      // read as UTC it gives that wall-clock time back.
+      const ms = Math.round((value - 25569) * 86400) * 1000;
+      return Utilities.formatDate(new Date(ms), 'UTC', STAMP_FORMAT);
+    }
+    return String(value).trim();
+  }
+
+  // grid: the tab's values from row 1 (raw values; titles as text).
+  function packed_(title, grid, tz) {
     const titles = grid[APP_CONFIG.ROWS.HEADERS - 1] || [];
     const cols = columnsOf_(titles);
     if (cols.question < 0) {
@@ -3747,7 +3765,7 @@ const FaqModule = (() => {
       entries.push({
         row: r + 1,
         user: cell_(row, cols.user),
-        timestamp: cell_(row, cols.timestamp),
+        timestamp: cols.timestamp >= 0 && row ? stamp_(row[cols.timestamp], tz) : '',
         question: question,
         answer: cell_(row, cols.answer)
       });
@@ -3765,8 +3783,11 @@ const FaqModule = (() => {
       );
       if (!found) return { available: false };
       const title = found.properties.title;
-      const res = Sheets.Spreadsheets.Values.get(ssId, FastSheetReader.quoteSheet(title), { valueRenderOption: 'FORMATTED_VALUE' });
-      return packed_(title, (res && res.values) || []);
+      const res = Sheets.Spreadsheets.Values.get(ssId, FastSheetReader.quoteSheet(title), {
+        valueRenderOption: 'UNFORMATTED_VALUE',
+        dateTimeRenderOption: 'SERIAL_NUMBER'
+      });
+      return packed_(title, (res && res.values) || [], 'UTC');
     } catch (err) {
       console.warn('[FaqModule.readFast_ fallback]', err);
       return null;
@@ -3776,8 +3797,10 @@ const FaqModule = (() => {
   function readSheet_(sheet) {
     const lastRow = sheet.getLastRow();
     const lastCol = sheet.getLastColumn();
-    if (!lastRow || !lastCol) return packed_(sheet.getName(), []);
-    return packed_(sheet.getName(), sheet.getRange(1, 1, lastRow, lastCol).getDisplayValues());
+    if (!lastRow || !lastCol) return packed_(sheet.getName(), [], 'UTC');
+    const ss = sheet.getParent();
+    const tz = (ss && ss.getSpreadsheetTimeZone()) || Session.getScriptTimeZone() || 'Europe/Paris';
+    return packed_(sheet.getName(), sheet.getRange(1, 1, lastRow, lastCol).getValues(), tz);
   }
 
   function readSlow_() {
@@ -3848,6 +3871,8 @@ const FaqModule = (() => {
       const row = Math.max(sheet.getLastRow(), APP_CONFIG.ROWS.HEADERS) + 1;
       if (row > sheet.getMaxRows()) sheet.insertRowsAfter(sheet.getMaxRows(), 1);
       sheet.getRange(row, 1, 1, lastCol).setValues([out]);
+      // The sheet shows the time too, not only the day.
+      if (cols.timestamp >= 0) sheet.getRange(row, cols.timestamp + 1).setNumberFormat('yyyy-mm-dd hh:mm:ss');
     });
   }
 

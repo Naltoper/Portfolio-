@@ -33,6 +33,7 @@ Statuts : **Terminé** ou **Non fait**.
 | Mettre à jour le Sheet : ajouter dans l'onglet BUDGET la nouvelle colonne de type, avec sa liste déroulante, qui remplace le Forum comme type de ligne | Terminé |
 | Le type de ligne BUDGET est la colonne Type (au lieu de Forum) ; le Forum devient une colonne ordinaire | Terminé |
 | Fiche topic, BUDGET tab : retirer la colonne « Row » | Terminé |
+| Fiche topic, ACTUALS / COMMITMENTS : cases deux fois moins larges | Terminé |
 | Fiche topic, BUDGET tab : supprimer les lignes ajoutées (jamais la ligne par défaut de chaque Type) | Terminé |
 | Ajouter les Types manquants aux topics déjà existants | Non fait |
 | Mettre à jour la structure de test de l'onglet BUDGET avec l'export réel des en-têtes (position de la colonne Type) | Non fait |
@@ -59,6 +60,7 @@ Statuts : **Terminé** ou **Non fait**.
 | Bouton « FAQ » dans la barre du haut, relié à l'onglet FAQ (user, Timestamp, Question, Answer) | Terminé |
 | Poser une question (email et date écrits), recherche, questions en attente de réponse | Terminé |
 | Réponse, modification et suppression par les administrateurs | Terminé |
+| Timestamp avec heures, minutes et secondes | Terminé |
 | Vérifier sur le vrai Sheet (format de la date, droits d'écriture sur l'onglet FAQ) | Non fait |
 
 ## Appels lents au Sheet
@@ -66,9 +68,11 @@ Statuts : **Terminé** ou **Non fait**.
 | Tâche | Statut |
 | --- | --- |
 | Passer l'appli en revue avec un délai simulé (`--delay`) | Terminé |
-| Montants en cours de lecture : barre animée dans le tableau, la ligne TOTAL et les cartes k€ (au lieu de « … » ou 0) | Terminé |
-| Gel d'un jalon sans voile bloquant (progression sur la carte du jalon) | Terminé |
-| Demo Settings : garder le voile (le périmètre change les droits de toute la page) | Terminé |
+| Montants en cours de lecture : vides dans le tableau, la ligne TOTAL et les cartes k€ (jamais 0) | Terminé |
+| Gel d'un jalon sans voile bloquant | Terminé |
+| Un seul témoin de chargement / enregistrement, en bas à droite : une ligne par action en cours, « Done » à la fin puis disparition | Terminé |
+| Retirer tous les autres témoins (écran de démarrage, voile, spinners des bandeaux, « Saving… », puces de la FAQ, « Searching directory… ») | Terminé |
+| Demo Settings sans voile bloquant | Terminé |
 
 ## Tests et mise en production
 

@@ -9,10 +9,10 @@
 <body>
 
   <!-- BOOT SCREEN -->
-  <div id="bootLoader" class="boot-loader">
-    <div class="spinner" id="bootSpinner"></div>
-    <div class="loader-text" id="bootTitle">Loading S&amp;S Topics Portfolio…</div>
-    <div class="loader-sub" id="bootSub">Reading Master Sheet and milestones</div>
+  <!-- Shown only when the app cannot start: loading shows bottom right. -->
+  <div id="bootLoader" class="boot-loader" style="display:none;">
+    <div class="loader-text" id="bootTitle"></div>
+    <div class="loader-sub" id="bootSub"></div>
   </div>
 
   <!-- INDEPENDENT SAFEGUARD: Catches any JS syntax error or network timeout -->
@@ -20,9 +20,8 @@
     window.__APP_BOOTED__ = false;
     window.addEventListener('error', function (evt) {
       var box = document.getElementById('bootLoader');
-      if (box && box.style.display !== 'none') {
-        var sp = document.getElementById('bootSpinner');
-        if (sp) sp.style.display = 'none';
+      if (box && !window.__APP_BOOTED__) {
+        box.style.display = 'flex';
         document.getElementById('bootTitle').textContent = 'JavaScript error detected in Index.html';
         document.getElementById('bootTitle').style.color = '#B3261E';
         document.getElementById('bootSub').textContent =
@@ -30,24 +29,15 @@
       }
     });
     setTimeout(function () {
-      var box = document.getElementById('bootLoader');
-      if (!window.__APP_BOOTED__ && box && box.style.display !== 'none') {
-        document.getElementById('bootTitle').textContent = 'The server is taking longer than expected to respond…';
-        document.getElementById('bootSub').innerHTML =
-          'Check your connection or <button class="btn btn-primary-blue btn-sm" onclick="location.reload()">Reload page</button>';
-      }
+      if (!window.__APP_BOOTED__ && typeof activitySlowBoot === 'function') activitySlowBoot();
     }, 35000);
   </script>
 
-  <!-- SERVER OPERATION OVERLAY -->
-  <div id="busyVeil" class="busy-veil">
-    <div class="spinner"></div>
-    <div id="busyTitle" class="loader-text">Processing…</div>
-    <div id="busySub" class="loader-sub">Please wait a few seconds</div>
+  <!-- BOTTOM RIGHT: messages, then every loading / saving in progress -->
+  <div class="corner-stack">
+    <div id="toastStack" class="toast-stack"></div>
+    <div id="activityDock" class="activity-dock" aria-live="polite"></div>
   </div>
-
-  <!-- TOAST NOTIFICATION STACK -->
-  <div id="toastStack" class="toast-stack"></div>
 
   <!-- =====================================================================
        MAIN APPLICATION
@@ -106,23 +96,23 @@
       <section class="kpi-strip">
         <div class="kpi-card">
           <div class="kpi-label">Displayed Topics</div>
-          <div class="kpi-value" id="kpiCount">0</div>
+          <div class="kpi-value" id="kpiCount"></div>
           <div class="kpi-sub" id="kpiCountSub">In active tab</div>
         </div>
         <div class="kpi-card">
           <div class="kpi-label" id="kpiY1Label">2027 Budget (k€)</div>
-          <div class="kpi-value" id="kpiY1Value">0</div>
+          <div class="kpi-value" id="kpiY1Value"></div>
           <div class="kpi-sub" id="kpiY1Sub">Selected metric</div>
         </div>
         <div class="kpi-card">
           <div class="kpi-label">Cumulative OP 2028–2032 (k€)</div>
-          <div class="kpi-value" id="kpiOpRangeValue">0</div>
+          <div class="kpi-value" id="kpiOpRangeValue"></div>
           <div class="kpi-sub">5-year horizon (2028 to 2032)</div>
         </div>
         <div class="kpi-card">
           <div class="kpi-label">Validated Topics</div>
-          <div class="kpi-value" id="kpiValidatedValue">0</div>
-          <div class="kpi-sub" id="kpiPrioritySub">0 in High / Absolute Priority</div>
+          <div class="kpi-value" id="kpiValidatedValue"></div>
+          <div class="kpi-sub" id="kpiPrioritySub"></div>
         </div>
       </section>
 
@@ -166,7 +156,6 @@
         </div>
 
         <div class="toolbar-right">
-          <span id="sheetSaveWitness" class="sheet-save-witness" hidden></span>
           <button type="button" id="btnGridEdit" class="btn btn-tonal btn-sm" style="display:none;" onclick="toggleGridEdit()">Edit table</button>
           <select id="metricSelect" class="filter-select metric-select" onchange="applyFiltersAndRender()">
             <option value="TOTAL_BUDGET">k€ View: Total Budget (OPEX + CAPEX)</option>
@@ -327,7 +316,6 @@
           </div>
         </div>
         <div class="faq-head-actions">
-          <span class="faq-sync" id="faqSync" hidden><span class="budget-spinner"></span>Updating…</span>
           <button type="button" class="btn btn-tonal btn-sm" onclick="loadFaq(true)">↻ Refresh</button>
           <button type="button" class="btn btn-ghost btn-sm" onclick="closeFaqModal()">✕ Close</button>
         </div>
@@ -427,7 +415,6 @@
           </div>
           <div id="categoryAccessList" class="milestone-admin-list"></div>
           <div style="display:flex; justify-content:flex-end; align-items:center; gap:10px; margin-top:14px;">
-            <span class="sheet-save-witness" hidden></span>
             <button type="button" class="btn btn-primary-blue" onclick="saveCategoryAccess()">Save category access</button>
           </div>
         </div>
@@ -537,14 +524,117 @@
       }
     });
 
-    function callServer(fnName, payload) {
+    // =========================================================================
+    // ACTIVITY PANEL (bottom right): the one place that shows loading and saving.
+    // Every server call adds a line ("Saving the topic…"); when it ends the line
+    // says Done (or Failed) and fades out. Calls sharing a key share one line.
+    // =========================================================================
+    const ACTIVITY = new Map();
+    const ACTIVITY_DONE_MS = 1800;
+    const ACTIVITY_FAIL_MS = 6000;
+
+    function milestoneLabelOf(id) {
+      const m = (STATE.milestones || []).find(x => x.id === id);
+      return m ? m.label : String(id || '');
+    }
+
+    // fnName -> [key, label] for its line; calls left out run their own line.
+    const ACTIVITY_LABELS = {
+      apiBootstrap: () => ['boot', 'Loading the portfolio'],
+      apiSyncLiveState: () => ['sync', 'Checking the Master Sheet'],
+      apiSetDemoScope: p => ['demo', p && p.active ? 'Applying the demo scope' : 'Switching back to your role'],
+      apiGetTabData: p => {
+        const id = typeof p === 'string' ? p : (p && p.tabId);
+        return ['tab:' + id, 'Loading the ' + milestoneLabelOf(id) + ' tab'];
+      },
+      apiSaveProject: p => ['topic', p && p.mode === 'CREATE' ? 'Creating the topic' : 'Saving the topic'],
+      apiGetBudgetLines: () => ['budget', 'Loading the BUDGET tab'],
+      apiSaveBudgetLines: () => ['budgetSave', 'Saving the BUDGET lines'],
+      apiSetCategoryAccess: () => ['categories', 'Saving category access'],
+      apiAdminMilestoneAction: p => {
+        const id = p && p.milestoneId, label = milestoneLabelOf(id);
+        const copy = p && (p.action === 'FREEZE' || p.action === 'REFREEZE');
+        return ['milestone:' + id, copy ? 'Creating the ' + label + ' snapshot in Drive' : 'Updating the ' + label + ' milestone'];
+      },
+      apiAdminUsersAction: p => (p && p.action === 'LIST')
+        ? ['users', 'Loading users']
+        : ['usersSave', p && p.action === 'DELETE' ? 'Removing the user' : 'Saving users'],
+      apiSearchPeople: () => ['people', 'Searching the directory'],
+      apiGetFaq: () => ['faq', 'Loading the FAQ'],
+      apiFaqAction: p => {
+        const a = String((p && p.action) || '').toUpperCase();
+        return ['faqSave', a === 'ASK' ? 'Sending the question' : (a === 'DELETE' ? 'Deleting the question' : 'Saving the answer')];
+      }
+    };
+
+    function activityStart(key, label) {
+      let a = ACTIVITY.get(key);
+      if (!a) { a = { count: 0, failed: false }; ACTIVITY.set(key, a); }
+      if (a.count === 0) a.failed = false;
+      clearTimeout(a.timer);
+      a.count += 1;
+      a.label = label;
+      a.state = 'run';
+      paintActivity(key);
+      let closed = false;
+      return {
+        update(text) { if (!closed) { a.label = text; paintActivity(key); } },
+        done() { if (!closed) { closed = true; activityEnd(key, false); } },
+        fail() { if (!closed) { closed = true; activityEnd(key, true); } }
+      };
+    }
+
+    function activityEnd(key, failed) {
+      const a = ACTIVITY.get(key);
+      if (!a) return;
+      a.count = Math.max(0, a.count - 1);
+      if (failed) a.failed = true;
+      if (a.count) { paintActivity(key); return; }
+      a.state = a.failed ? 'fail' : 'done';
+      paintActivity(key);
+      a.timer = setTimeout(() => {
+        if (a.el) a.el.classList.add('is-leaving');
+        a.timer = setTimeout(() => {
+          if (a.el) a.el.remove();
+          ACTIVITY.delete(key);
+        }, 260);
+      }, a.failed ? ACTIVITY_FAIL_MS : ACTIVITY_DONE_MS);
+    }
+
+    function paintActivity(key) {
+      const a = ACTIVITY.get(key);
+      const dock = document.getElementById('activityDock');
+      if (!a || !dock) return;
+      if (!a.el || !a.el.isConnected) {
+        a.el = document.createElement('div');
+        a.el.dataset.activity = key;
+        dock.appendChild(a.el);
+      }
+      a.el.className = 'activity-item is-' + a.state;
+      const text = escHtml(a.label) + (a.state === 'run' ? '…' : '');
+      a.el.innerHTML = a.state === 'run'
+        ? '<span class="activity-spinner" aria-hidden="true"></span><span class="activity-text">' + text + '</span>'
+        : '<span class="activity-icon" aria-hidden="true">' + (a.state === 'done' ? '✓' : '✕') + '</span>' +
+          '<span class="activity-text">' + text + '</span><span class="activity-state">' + (a.state === 'done' ? 'Done' : 'Failed') + '</span>';
+    }
+
+    // After 35 s without a first screen, the boot line says the sheet is slow.
+    function activitySlowBoot() {
+      const a = ACTIVITY.get('boot');
+      if (a && a.state === 'run') { a.label = 'Still loading the portfolio, the sheet is slow'; paintActivity('boot'); }
+    }
+
+    // opts.quiet: the caller shows its own line (e.g. a loop of calls).
+    function callServer(fnName, payload, opts) {
+      const spec = !(opts && opts.quiet) && ACTIVITY_LABELS[fnName];
+      const act = spec ? activityStart.apply(null, spec(payload)) : null;
       return new Promise((resolve, reject) => {
         const runner = google.script.run
           .withSuccessHandler(res => (res && res.ok) ? resolve(res.data) : reject(new Error((res && res.error) || 'Server error.')))
           .withFailureHandler(err => reject(new Error((err && err.message) || String(err))));
         if (payload === undefined) runner[fnName]();
         else runner[fnName](payload);
-      });
+      }).then(value => { if (act) act.done(); return value; }, err => { if (act) act.fail(); throw err; });
     }
 
     async function initApp() {
@@ -577,7 +667,7 @@
         else scheduleBackgroundPrefetch();
       } catch (err) {
         window.__APP_BOOTED__ = true;
-        document.getElementById('bootSpinner').style.display = 'none';
+        document.getElementById('bootLoader').style.display = 'flex';
         document.getElementById('bootTitle').textContent = 'Error during initial load';
         document.getElementById('bootTitle').style.color = '#B3261E';
         document.getElementById('bootSub').textContent = err.message || String(err);
@@ -618,17 +708,25 @@
       if (STATE.gridEdit) syncGridEditWindow();
     }
 
+    function rowsActivityLabel() {
+      const payload = STATE.tabCache['PROJECTS'];
+      const shown = payload && payload.rows ? payload.rows.length : 0;
+      const total = payload && payload.lastSheetRow ? Math.max(shown, payload.lastSheetRow - APP_CONFIG_CLIENT.DATA_START + 1) : 0;
+      return 'Loading topics (' + shown + (total ? ' of ~' + total : '') + ')';
+    }
+
     async function loadRemainingRows() {
       const seq = ++STATE.rowLoadSeq;
       STATE.rowsLoading = true;
       STATE.isSyncingLive = true;
       STATE.liveSyncError = '';
       if (STATE.tabCache['PROJECTS']) renderContextBanner(STATE.tabCache['PROJECTS']);
+      const act = activityStart('rows', rowsActivityLabel());
       try {
         let guard = 0;
         while (guard < 200) {
           guard += 1;
-          if (seq !== STATE.rowLoadSeq) return;
+          if (seq !== STATE.rowLoadSeq) { act.done(); return; }
           const payload = STATE.tabCache['PROJECTS'];
           if (!payload || payload.rowsComplete !== false) break;
           if (!(payload.nextSheetRow <= payload.lastSheetRow)) break;
@@ -637,14 +735,16 @@
             lastSheetRow: payload.lastSheetRow,
             headerSig: payload.headerSig
           });
-          if (seq !== STATE.rowLoadSeq) return;
+          if (seq !== STATE.rowLoadSeq) { act.done(); return; }
           mergeLiveRows(payload, res.rows, res.distinct3Digits);
           payload.nextSheetRow = res.nextSheetRow;
           payload.rowsComplete = Boolean(res.rowsComplete);
           payload._fromCache = false;
           paintLiveRowsSoftly();
+          act.update(rowsActivityLabel());
           if (payload.rowsComplete) break;
         }
+        act.done();
         if (seq !== STATE.rowLoadSeq) return;
         const payload = STATE.tabCache['PROJECTS'];
         if (payload) payload.rowsComplete = true;
@@ -659,6 +759,7 @@
         }
         scheduleBackgroundPrefetch();
       } catch (err) {
+        act.fail();
         if (seq !== STATE.rowLoadSeq) return;
         STATE.rowsLoading = false;
         STATE.isSyncingLive = false;
@@ -858,7 +959,7 @@
         return;
       }
 
-      setBusy(true, 'Applying demo scope…', '');
+      closeDemoModal();
       try {
         // ADMIN is a demo role anyone with script access can apply. Returning
         // to the real sheet role is the separate reset button, not this choice.
@@ -868,27 +969,19 @@
           allowed3Digits: scopes
         });
         applyNewAuthState(res);
-        closeDemoModal();
-        showToast('Active scope: ' + STATE.user.role + (STATE.user.allowed3Digits.length ? ' (' + STATE.user.allowed3Digits.join(', ') + ')' : ''), 'success');
       } catch (err) {
         showToast(err.message, 'error');
-      } finally {
-        setBusy(false);
       }
     }
 
     async function resetDemoToRealAdmin() {
       if (blockIfUnsavedGridEdits()) return;
-      setBusy(true, 'Switching back to actual Administrator profile…', '');
+      closeDemoModal();
       try {
         const res = await callServer('apiSetDemoScope', { active: false, role: 'RESET' });
         applyNewAuthState(res);
-        closeDemoModal();
-        showToast('Switched back to your real role (' + STATE.user.role + ').', 'success');
       } catch (err) {
         showToast(err.message, 'error');
-      } finally {
-        setBusy(false);
       }
     }
 
@@ -1030,13 +1123,13 @@
     function showSnapshotPlaceholder(milestone) {
       const banner = document.getElementById('contextBanner');
       const when = milestone.frozenAt ? 'Snapshot ' + formatShortDate(milestone.frozenAt) : 'Frozen snapshot';
-      banner.className = 'context-banner is-syncing-banner';
+      banner.className = 'context-banner is-snap-banner';
       banner.innerHTML =
         '<div class="banner-info">' +
-          '<div class="banner-icon"><span class="sync-inline-spinner"></span></div>' +
+          '<div class="banner-icon">' + svgCameraIcon(18) + '</div>' +
           '<div>' +
-            '<div class="banner-title">Loading snapshot ' + escHtml(milestone.label) + '…</div>' +
-            '<div class="banner-desc">' + escHtml(when) + '. You can switch tabs while this copy is read.</div>' +
+            '<div class="banner-title">' + escHtml(milestone.label) + ' snapshot</div>' +
+            '<div class="banner-desc">' + escHtml(when) + '. You can switch tabs at any time.</div>' +
           '</div>' +
         '</div>';
       document.getElementById('tableHead').innerHTML = '';
@@ -1046,7 +1139,7 @@
       if (empty) empty.style.display = 'none';
       ['kpiCount', 'kpiY1Value', 'kpiOpRangeValue', 'kpiValidatedValue'].forEach(id => {
         const el = document.getElementById(id);
-        if (el) el.textContent = '…';
+        if (el) el.textContent = '';
       });
     }
 
@@ -1128,9 +1221,7 @@
       }
       STATE.rowLoadSeq += 1;
       const ok = await runInitialLiveSync();
-      if (ok && STATE.activeTabId === 'PROJECTS') {
-        showToast('Data synchronized with Google Sheets.', 'success');
-      }
+
     }
 
     async function refreshSnapshotTab(tabId) {
@@ -1196,19 +1287,12 @@
 
         if (STATE.rowsLoading) {
           banner.className = 'context-banner is-syncing-banner';
-          const shown = (STATE.tabCache['PROJECTS'] && STATE.tabCache['PROJECTS'].rows)
-            ? STATE.tabCache['PROJECTS'].rows.length
-            : 0;
-          const livePayload = STATE.tabCache['PROJECTS'];
-          const total = livePayload && livePayload.lastSheetRow
-            ? Math.max(shown, livePayload.lastSheetRow - APP_CONFIG_CLIENT.DATA_START + 1)
-            : 0;
           banner.innerHTML =
             '<div class="banner-info">' +
-              '<div class="banner-icon"><span class="sync-inline-spinner"></span></div>' +
+              '<div class="banner-icon">🔒</div>' +
               '<div>' +
-                '<div class="banner-title">Loading the rest of the topics… (' + shown + (total ? ' of ~' + total : '') + ' shown) • View only</div>' +
-                '<div class="banner-desc">Topics arrive 1000 at a time. You can search, filter and open topics already on screen; editing unlocks when the list is complete.</div>' +
+                '<div class="banner-title">View only for now</div>' +
+                '<div class="banner-desc">You can search, filter and open the topics on screen; editing unlocks when every topic has arrived.</div>' +
               '</div>' +
             '</div>' +
             (showCreateBtn ? '<div class="banner-actions"><button type="button" class="btn btn-primary-green" disabled title="View only while topics are loading">+ Add Topic</button></div>' : '');
@@ -1222,10 +1306,10 @@
             : '';
           banner.innerHTML =
             '<div class="banner-info">' +
-              '<div class="banner-icon"><span class="sync-inline-spinner"></span></div>' +
+              '<div class="banner-icon">🔒</div>' +
               '<div>' +
-                '<div class="banner-title">Synchronizing with Master Sheet… (Read-only until verified)</div>' +
-                '<div class="banner-desc">Displaying cached portfolio while verifying live rows, columns, and permissions on Google Sheets.</div>' +
+                '<div class="banner-title">View only for now</div>' +
+                '<div class="banner-desc">This is the saved copy of the portfolio; editing unlocks once rows, columns and permissions are checked against the Master Sheet.</div>' +
               '</div>' +
             '</div>' +
             '<div class="banner-actions">' + lockedBtnHtml + '</div>';
@@ -2752,9 +2836,7 @@
       }
       if (discardBtn) discardBtn.disabled = count === 0;
       if (!STATE.gridEdit) return;
-      if (saving) setGridStatus('Saving to the sheet…');
-      else if (count) setGridStatus(count + ' unsaved edit' + (count === 1 ? '' : 's'));
-      else if (STATE.gridSavedFlash) setGridStatus('Saved to the sheet');
+      if (count && !saving) setGridStatus(count + ' unsaved edit' + (count === 1 ? '' : 's'));
       else setGridStatus('');
     }
 
@@ -3017,37 +3099,12 @@
       showToast('Table edits discarded.', 'info');
     }
 
-    function paintSheetSaveWitness() {
-      const nodes = document.querySelectorAll('.sheet-save-witness');
-      nodes.forEach(el => {
-        if (STATE.sheetWrites > 0) {
-          el.hidden = false;
-          el.className = 'sheet-save-witness';
-          el.innerHTML = '<span class="sync-inline-spinner"></span><span>' + escHtml(STATE.sheetWriteLabel || 'Saving…') + '</span>';
-          return;
-        }
-        if (STATE.sheetSaveError) {
-          el.hidden = false;
-          el.className = 'sheet-save-witness is-failed';
-          el.textContent = 'Not saved';
-          return;
-        }
-        if (STATE.sheetSaveFlash) {
-          el.hidden = false;
-          el.className = 'sheet-save-witness is-saved';
-          el.textContent = STATE.sheetWriteDoneLabel || 'Saved';
-          return;
-        }
-        el.hidden = true;
-        el.className = 'sheet-save-witness';
-        el.textContent = '';
-      });
-    }
+    // The write queue shows in the bottom-right panel through its server calls;
+    // nothing else on the page shows saving.
+    function paintSheetSaveWitness() {}
 
     function enqueueSheetWrite(task, label) {
       STATE.sheetWrites = (STATE.sheetWrites || 0) + 1;
-      STATE.sheetWriteLabel = label || 'Saving…';
-      STATE.sheetWriteDoneLabel = label ? 'Ready' : 'Saved';
       STATE.sheetSaveError = '';
       STATE.sheetSaveFlash = false;
       if (STATE.sheetSaveFlashTimer) clearTimeout(STATE.sheetSaveFlashTimer);
@@ -3284,7 +3341,7 @@
       if (!el) return;
       const pending = amountsPendingNow();
       el.classList.toggle('is-pending', pending);
-      if (pending) { if (!el.querySelector('.amount-pending')) el.innerHTML = AMOUNT_PENDING_HTML; return; }
+      if (pending) { el.textContent = ''; return; }
       if (el.textContent !== text) el.textContent = text;
     }
 
@@ -3360,8 +3417,9 @@
       return '<span class="chip ' + cls + '">' + escHtml(str) + '</span>';
     }
 
-    // A year amount the BUDGET tab has not given yet: a pulsing bar, never a 0.
-    const AMOUNT_PENDING_HTML = '<span class="amount-pending" title="Reading the BUDGET tab…" aria-label="Loading"></span>';
+    // A year amount the BUDGET tab has not given yet: left blank, never a 0
+    // (the bottom-right panel shows the BUDGET tab loading).
+    const AMOUNT_PENDING_HTML = '<span class="num-zero"></span>';
     function amountsPendingNow() { return STATE.amountSource === 'BUDGET_PENDING'; }
 
     function amountInner(cellObj) {
@@ -3574,7 +3632,7 @@
           if (payload.isReadOnlyTab) {
             reason = 'Frozen archive (' + payload.tabId + ') — Read-only';
           } else if (STATE.isSyncingLive) {
-            reason = 'Synchronizing with Master Sheet… — Read-only until verified';
+            reason = 'View only until the Master Sheet is checked';
           } else if (!STATE.isLiveSynced) {
             reason = 'Master Sheet not verified — Click Refresh to unlock editing';
           }
@@ -3625,7 +3683,7 @@
           ? '<span class="chip chip-neutral">View only</span>'
           : (catMode === 'ADMIN' ? '<span class="chip chip-purple">Admins only</span>' : '');
         return (
-          '<section class="cat-section" data-sec-cat="' + escAttr(cat.id) + '">' +
+          '<section class="cat-section' + (/actual|commitment/i.test(cat.title) ? ' is-flows' : '') + '" data-sec-cat="' + escAttr(cat.id) + '">' +
             '<div class="cat-section-header"><div class="cat-section-title">' + escHtml(cat.title) + '</div>' + catLock + '</div>' +
             subBlocksHtml +
           '</section>'
@@ -4235,7 +4293,6 @@
     function budgetRowsHtml(data, lines, editable, showRow, inlineKey, withActions) {
       const cols = budgetViewColumns(data);
       return lines.map((line, li) => {
-        const label = line.row ? String(line.row) : (line.locked ? 'Saving…' : 'New');
         const remove = editable && budgetLineDeletable(data, line, li, lines)
           ? (line.removed
             ? '<button type="button" class="budget-remove is-undo" title="Keep this line" onclick="removeModalBudgetLine(' + li + ')">↺</button>'
@@ -4254,10 +4311,9 @@
           return '<td' + (cls ? ' class="' + cls + '"' : '') + (tip ? ' title="' + escAttr(tip) + '"' : '') + '>' +
             (canCell ? budgetControl(col, val, li) : budgetPlain(col, val)) + '</td>';
         }).join('');
-        const rowCell = showRow ? '<td class="budget-row-col">' + escHtml(label) + '</td>' : '';
         const actCell = withActions ? '<td class="budget-act-col">' + remove + '</td>' : '';
         const cls = ((line.isNew ? 'is-new' : '') + (line.removed ? ' is-removed' : '')).trim();
-        return '<tr' + (cls ? ' class="' + cls + '"' : '') + (line.removed ? ' title="Deleted from the BUDGET tab when you save"' : '') + '>' + rowCell + cells + actCell + '</tr>';
+        return '<tr' + (cls ? ' class="' + cls + '"' : '') + (line.removed ? ' title="Deleted from the BUDGET tab when you save"' : '') + '>' + cells + actCell + '</tr>';
       }).join('');
     }
 
@@ -4287,7 +4343,7 @@
           ' <button type="button" class="btn btn-tonal btn-sm" onclick="event.stopPropagation(); loadBudget(true)">Retry</button></div>';
       }
       if (STATE.budget.status === 'unavailable') return '<div class="budget-note">This spreadsheet has no BUDGET tab.</div>';
-      return '<div class="budget-note is-loading"><span class="budget-spinner"></span>Loading the BUDGET tab…</div>';
+      return '';
     }
 
     function budgetCountLabel(n) {
@@ -4407,7 +4463,7 @@
     function modalBudgetCountText() {
       const mb = STATE.modal.budget;
       if (!mb) return '';
-      return mb.pending ? '…' : String(mb.lines.length);
+      return mb.pending ? '' : String(mb.lines.length);
     }
 
     function modalBudgetSidebarHtml(activeCatId) {
@@ -4426,7 +4482,7 @@
       return (
         '<section class="cat-section budget-section" data-sec-cat="' + BUDGET_SEC_ID + '" data-budget-sec="1" data-field-search="' + escAttr(('budget ' + title + ' ' + labels).toLowerCase()) + '">' +
           '<div class="cat-section-header"><div class="cat-section-title">' + escHtml(title) + ' tab</div>' +
-            '<span class="chip chip-neutral" id="pmBudgetChip">' + (mb.pending ? 'Loading…' : budgetCountLabel(mb.lines.length)) + '</span></div>' +
+            '<span class="chip chip-neutral" id="pmBudgetChip"' + (mb.pending ? ' hidden' : '') + '>' + (mb.pending ? '' : budgetCountLabel(mb.lines.length)) + '</span></div>' +
           '<div class="budget-sec-body" id="pmBudgetBody">' + modalBudgetBodyHtml() + '</div>' +
         '</section>'
       );
@@ -4448,7 +4504,9 @@
         return;
       }
       document.getElementById('pmBudgetBody').innerHTML = modalBudgetBodyHtml();
-      document.getElementById('pmBudgetChip').textContent = mb.pending ? 'Loading…' : budgetCountLabel(mb.lines.length);
+      const chip = document.getElementById('pmBudgetChip');
+      chip.hidden = Boolean(mb.pending);
+      chip.textContent = mb.pending ? '' : budgetCountLabel(mb.lines.length);
       const count = document.getElementById('pmBudgetCatCount');
       if (count) count.textContent = modalBudgetCountText();
     }
@@ -4969,7 +5027,7 @@
         let btns = '';
         const busy = STATE.milestoneBusy && STATE.milestoneBusy[m.id];
         if (busy) {
-          btns = '<span class="chip chip-amber faq-chip"><span class="budget-spinner"></span>' + escHtml(busy) + '</span>';
+          btns = '';
         } else if (!hasPhoto) {
           btns += '<button type="button" class="btn btn-primary-blue btn-sm" onclick="triggerMilestoneAction(\'' + escAttr(m.id) + '\', \'FREEZE\')">Freeze &amp; Publish ' + escHtml(m.label) + '</button>';
         } else if (!isUnlocked) {
@@ -4994,12 +5052,11 @@
       };
       if (!confirm(msgs[action] || 'Confirm?')) return;
 
-      // The Drive copy takes 5 to 15 seconds: the card shows it, the rest of the
-      // app stays usable, and a toast says when it is done.
-      const isCopy = (action === 'FREEZE' || action === 'REFREEZE');
+      // The Drive copy takes 5 to 15 seconds: the bottom-right panel shows it,
+      // the card hides its buttons, and the rest of the app stays usable.
       STATE.milestoneBusy = STATE.milestoneBusy || {};
       if (STATE.milestoneBusy[milestoneId]) return;
-      STATE.milestoneBusy[milestoneId] = isCopy ? 'Creating the snapshot in Drive (5 to 15 sec)…' : 'Updating…';
+      STATE.milestoneBusy[milestoneId] = true;
       renderAdminMilestoneCards();
       try {
         const res = await callServer('apiAdminMilestoneAction', { milestoneId, action });
@@ -5035,7 +5092,7 @@
 
       const tbody = document.getElementById('usersTableBody');
       if (tbody && !STATE.adminUsers.length) {
-        tbody.innerHTML = '<tr><td colspan="5" style="text-align:center; color:var(--text-muted);">Loading users…</td></tr>';
+        tbody.innerHTML = '';
       }
 
       adminUsersFetchPromise = (async () => {
@@ -5323,8 +5380,8 @@
         renderUsrEmailDropdown('', true);
       } else {
         const box = document.getElementById('usrEmailDropdown');
-        box.innerHTML = '<div class="email-ac-status">Searching directory…</div>';
-        box.style.display = 'block';
+        box.innerHTML = '';
+        box.style.display = 'none';
       }
 
       EMAIL_AC.timer = setTimeout(() => fetchUsrEmailSuggestions(val), 220);
@@ -5406,7 +5463,7 @@
 
       const footerHtml = warningText
         ? '<div class="email-ac-status is-warn">' + escHtml(warningText) + '</div>'
-        : (isRefreshingMore ? '<div class="email-ac-status" style="font-size:11px; padding:4px 10px;">Searching directory for more…</div>' : '');
+        : '';
 
       box.innerHTML = listHtml + footerHtml;
       box.style.display = 'block';
@@ -5498,7 +5555,7 @@
       }));
       const saveBtn = document.getElementById('usrSaveBtn');
       userSaveInFlight = true;
-      if (saveBtn) { saveBtn.disabled = true; saveBtn.textContent = 'Saving…'; }
+      if (saveBtn) saveBtn.disabled = true;
 
       try {
         const res = await callServer('apiAdminUsersAction', { action: 'UPSERT_MANY', userRecords: records });
@@ -5508,7 +5565,7 @@
         userBatchFocus = '';
         renderPendingUsers_();
         renderAdminUsersTable();
-        showToast(res.message || 'Permissions saved.', 'success');
+        if (res.message) showToast(res.message, 'success');
       } catch (err) {
         showToast(err.message || 'Save failed.', 'error');
       } finally {
@@ -5526,7 +5583,7 @@
         const res = await callServer('apiAdminUsersAction', { action: 'DELETE', email });
         STATE.adminUsers = res.users || [];
         renderAdminUsersTable();
-        showToast(res.message || 'User removed.', 'success');
+        if (res.message) showToast(res.message, 'success');
       } catch (err) {
         tableBtns.forEach(b => { b.disabled = false; });
         showToast(err.message, 'error');
@@ -5602,10 +5659,7 @@
       const saving = st.saving[key];
       const editing = isAdmin && Object.prototype.hasOwnProperty.call(st.editing, key);
       const meta = [entry.user, entry.timestamp].filter(Boolean).map(escHtml).join(' · ');
-      const status = entry.pendingAsk
-        ? '<span class="chip chip-amber faq-chip"><span class="budget-spinner"></span>Sending…</span>'
-        : (saving ? '<span class="chip chip-amber faq-chip"><span class="budget-spinner"></span>' + escHtml(saving) + '</span>'
-          : (entry.answer ? '' : '<span class="chip chip-neutral faq-chip">Waiting for an answer</span>'));
+      const status = entry.answer || entry.pendingAsk || saving ? '' : '<span class="chip chip-neutral faq-chip">Waiting for an answer</span>';
       const answer = editing
         ? '<textarea class="faq-textarea" id="faqAnswer_' + key + '" rows="4" maxlength="10000" placeholder="Write the answer…">' + escHtml(st.editing[key]) + '</textarea>' +
           '<div class="faq-entry-actions">' +
@@ -5619,7 +5673,7 @@
             '<button type="button" class="btn btn-ghost btn-sm faq-delete" onclick="deleteFaqEntry(' + entry.row + ')">Delete</button>' +
           '</div>'
         : '';
-      return '<article class="faq-entry' + (entry.answer ? '' : ' is-open-question') + (entry.pendingAsk || saving ? ' is-busy' : '') + '">' +
+      return '<article class="faq-entry' + (entry.answer ? '' : ' is-open-question') + '">' +
           '<div class="faq-q"><span class="faq-q-mark">Q</span><span class="faq-q-text">' + escHtml(entry.question) + '</span>' + status + '</div>' +
           (meta ? '<div class="faq-meta">' + meta + '</div>' : '') +
           answer + adminActions +
@@ -5630,12 +5684,10 @@
       const list = document.getElementById('faqList');
       if (!list) return;
       const st = faqState();
-      const sync = document.getElementById('faqSync');
-      if (sync) sync.hidden = !(st.refreshing && st.data);
       const askBtn = document.getElementById('faqAskBtn');
       if (askBtn) askBtn.disabled = st.status === 'unavailable';
       if (st.status === 'loading' || st.status === 'idle') {
-        list.innerHTML = '<div class="budget-note is-loading"><span class="budget-spinner"></span>Loading the FAQ tab…</div>';
+        list.innerHTML = '';
         return;
       }
       if (st.status === 'error') {
@@ -5673,19 +5725,23 @@
       return ((st.data && st.data.entries) || []).find(e => e.row === row) || null;
     }
 
+    function faqStampNow() {
+      const d = new Date(), p = n => String(n).padStart(2, '0');
+      return d.getFullYear() + '-' + p(d.getMonth() + 1) + '-' + p(d.getDate()) + ' ' + p(d.getHours()) + ':' + p(d.getMinutes()) + ':' + p(d.getSeconds());
+    }
+
     async function askFaqQuestion() {
       const st = faqState();
       const box = document.getElementById('faqQuestion');
       const question = String(box.value || '').trim();
       if (!question) { box.focus(); showToast('Write a question first.', 'error'); return; }
-      const temp = { row: -Date.now(), user: (STATE.realUser && STATE.realUser.email) || '', timestamp: 'now', question: question, answer: '', pendingAsk: true };
+      const temp = { row: -Date.now(), user: (STATE.realUser && STATE.realUser.email) || '', timestamp: faqStampNow(), question: question, answer: '', pendingAsk: true };
       st.pending.push(temp);
       box.value = '';
       renderFaq();
       try {
         const data = await callServer('apiFaqAction', { action: 'ASK', question: question });
         st.data = data; st.status = 'ready';
-        showToast('Question added to the FAQ tab.', 'success');
       } catch (err) {
         if (!box.value) box.value = question;
         showToast('Your question was not sent: ' + (err.message || err), 'error', 7000);
@@ -5735,25 +5791,19 @@
       if (!entry || !el) return;
       const answer = el.value.trim();
       delete st.editing[String(row)];
-      runFaqWrite(row, 'Saving…', { action: 'ANSWER', row: row, question: entry.question, answer: answer },
+      runFaqWrite(row, 'ANSWER', { action: 'ANSWER', row: row, question: entry.question, answer: answer },
         entries => entries.map(e => (e.row === row ? Object.assign({}, e, { answer: answer }) : e)));
     }
 
     function deleteFaqEntry(row) {
       const entry = faqEntry(row);
       if (!entry || !confirm('Delete this question from the FAQ tab?\n\n' + entry.question)) return;
-      runFaqWrite(row, 'Deleting…', { action: 'DELETE', row: row, question: entry.question }, null);
+      runFaqWrite(row, 'DELETE', { action: 'DELETE', row: row, question: entry.question }, null);
     }
 
     // =========================================================================
     // 6. UTILITIES
     // =========================================================================
-    function setBusy(active, title, sub) {
-      if (title) document.getElementById('busyTitle').textContent = title;
-      if (sub !== undefined) document.getElementById('busySub').textContent = sub;
-      document.getElementById('busyVeil').classList.toggle('is-active', Boolean(active));
-    }
-
     function showToast(message, type, durationMs) {
       const stack = document.getElementById('toastStack');
       const el = document.createElement('div');
