@@ -44,6 +44,14 @@ const APP_CONFIG = Object.freeze({
     LINE_TYPE_HEADER_RE: /^((budget|line)\s*)?type$/i,
     SCAN_ROWS: 8
   },
+
+  // FAQ tab: rows 2 and 3 hold "FAQ", row 4 the titles user, Timestamp,
+  // Question, Answer; one question per row from row 5. Columns found by title.
+  FAQ_TAB: {
+    ALIASES: ['FAQ', 'Faq'],
+    MAX_QUESTION: 2000,
+    MAX_ANSWER: 10000
+  },
   ROW_PROBE_SPAN: 2000,
 
   MILESTONES: [
@@ -76,7 +84,8 @@ const CACHE_KEYS = Object.freeze({
   LIVE_TAB: 'LIVE_TAB_' + CACHE_VERSION + '_' + APP_CONFIG.MASTER_SPREADSHEET_ID,
   LAST_WRITE_TS: 'LIVE_WRITE_TS_' + CACHE_VERSION + '_' + APP_CONFIG.MASTER_SPREADSHEET_ID,
   CATEGORY_ACCESS: 'CAT_ACCESS_SHEET_' + CACHE_VERSION + '_' + APP_CONFIG.MASTER_SPREADSHEET_ID,
-  BUDGET_TAB: 'BUDGET_TAB_' + CACHE_VERSION + '_' + APP_CONFIG.MASTER_SPREADSHEET_ID
+  BUDGET_TAB: 'BUDGET_TAB_' + CACHE_VERSION + '_' + APP_CONFIG.MASTER_SPREADSHEET_ID,
+  FAQ_TAB: 'FAQ_TAB_' + CACHE_VERSION + '_' + APP_CONFIG.MASTER_SPREADSHEET_ID
 });
 
 function doGet() {
@@ -3678,6 +3687,220 @@ function apiSaveBudgetLines(payload) {
   }
 }
 
+// =============================================================================
+// FAQ — the "FAQ" tab of the master sheet. Anyone who opens the app can read
+// it and ask a question (their email and the time are written with it);
+// administrators answer, edit an answer or delete a question.
+// =============================================================================
+const FaqModule = (() => {
+  const TITLE_RES = {
+    user: /^(user|e-?mail|asked by)$/i,
+    timestamp: /^(time\s*stamp|date)$/i,
+    question: /^questions?$/i,
+    answer: /^(answers?|r[ée]ponses?)$/i
+  };
+
+  function isFaqTitle_(title) {
+    const name = String(title || '').trim().toLowerCase();
+    return (APP_CONFIG.FAQ_TAB.ALIASES || []).some(alias => String(alias).trim().toLowerCase() === name);
+  }
+
+  function findSheet_(ss) {
+    const sheets = ss.getSheets();
+    for (let i = 0; i < sheets.length; i++) {
+      if (SysModule.isMainSheet(sheets[i])) continue;
+      if (isFaqTitle_(sheets[i].getName())) return sheets[i];
+    }
+    return null;
+  }
+
+  // Column index (0-based) of each field, from the row-4 titles.
+  function columnsOf_(titles) {
+    const cols = { user: -1, timestamp: -1, question: -1, answer: -1 };
+    (titles || []).forEach((raw, c) => {
+      const t = String(raw == null ? '' : raw).replace(/\s+/g, ' ').trim();
+      Object.keys(TITLE_RES).forEach(key => {
+        if (cols[key] < 0 && TITLE_RES[key].test(t)) cols[key] = c;
+      });
+    });
+    return cols;
+  }
+
+  function cell_(row, c) {
+    if (c < 0 || !row) return '';
+    const v = row[c];
+    return v == null ? '' : String(v).trim();
+  }
+
+  // grid: the tab's display values from row 1.
+  function packed_(title, grid) {
+    const titles = grid[APP_CONFIG.ROWS.HEADERS - 1] || [];
+    const cols = columnsOf_(titles);
+    if (cols.question < 0) {
+      return { available: false, sheetName: title, error: 'The ' + title + ' tab has no "Question" title on row ' + APP_CONFIG.ROWS.HEADERS + '.' };
+    }
+    const entries = [];
+    for (let r = APP_CONFIG.ROWS.DATA_START - 1; r < grid.length; r++) {
+      const row = grid[r];
+      const question = cell_(row, cols.question);
+      if (!question) continue;
+      entries.push({
+        row: r + 1,
+        user: cell_(row, cols.user),
+        timestamp: cell_(row, cols.timestamp),
+        question: question,
+        answer: cell_(row, cols.answer)
+      });
+    }
+    return { available: true, sheetName: title, columns: cols, entries: entries, readAt: Date.now() };
+  }
+
+  function readFast_() {
+    if (!FastSheetReader.isAvailable()) return null;
+    try {
+      const ssId = APP_CONFIG.MASTER_SPREADSHEET_ID;
+      const meta = Sheets.Spreadsheets.get(ssId, { fields: 'sheets(properties(sheetId,title))' });
+      const found = ((meta && meta.sheets) || []).find(sh =>
+        sh.properties && sh.properties.sheetId !== APP_CONFIG.MAIN_SHEET_GID && isFaqTitle_(sh.properties.title)
+      );
+      if (!found) return { available: false };
+      const title = found.properties.title;
+      const res = Sheets.Spreadsheets.Values.get(ssId, FastSheetReader.quoteSheet(title), { valueRenderOption: 'FORMATTED_VALUE' });
+      return packed_(title, (res && res.values) || []);
+    } catch (err) {
+      console.warn('[FaqModule.readFast_ fallback]', err);
+      return null;
+    }
+  }
+
+  function readSheet_(sheet) {
+    const lastRow = sheet.getLastRow();
+    const lastCol = sheet.getLastColumn();
+    if (!lastRow || !lastCol) return packed_(sheet.getName(), []);
+    return packed_(sheet.getName(), sheet.getRange(1, 1, lastRow, lastCol).getDisplayValues());
+  }
+
+  function readSlow_() {
+    const sheet = findSheet_(SysModule.ensureInitialized());
+    return sheet ? readSheet_(sheet) : { available: false };
+  }
+
+  function read(opts) {
+    if (!(opts && opts.force)) {
+      const cached = CacheHelper.getJson(CACHE_KEYS.FAQ_TAB);
+      if (cached && (cached.available === false || Array.isArray(cached.entries))) return { ...cached, _fromCache: true };
+    }
+    const data = readFast_() || readSlow_();
+    CacheHelper.putJson(CACHE_KEYS.FAQ_TAB, data, APP_CONFIG.LIVE_CACHE_TTL_SECONDS);
+    return data;
+  }
+
+  function invalidate() {
+    CacheHelper.remove(CACHE_KEYS.FAQ_TAB);
+  }
+
+  function withSheet_(fn) {
+    const lock = LockService.getScriptLock();
+    if (!lock.tryLock(20000)) throw new Error('Another save is in progress. Please try again in a few seconds.');
+    try {
+      const sheet = findSheet_(SysModule.ensureInitialized());
+      if (!sheet) throw new Error('The FAQ tab was not found in the spreadsheet.');
+      const lastCol = Math.max(sheet.getLastColumn(), 1);
+      const titles = sheet.getRange(APP_CONFIG.ROWS.HEADERS, 1, 1, lastCol).getDisplayValues()[0];
+      const cols = columnsOf_(titles);
+      if (cols.question < 0) throw new Error('The FAQ tab has no "Question" title on row ' + APP_CONFIG.ROWS.HEADERS + '.');
+      fn(sheet, cols, lastCol);
+      SpreadsheetApp.flush();
+      const data = readSheet_(sheet);
+      CacheHelper.putJson(CACHE_KEYS.FAQ_TAB, data, APP_CONFIG.LIVE_CACHE_TTL_SECONDS);
+      return data;
+    } finally {
+      lock.releaseLock();
+    }
+  }
+
+  function cleanText_(value, max, what) {
+    const text = String(value == null ? '' : value).replace(/\r\n?/g, '\n').trim();
+    if (text.length > max) throw new Error('The ' + what + ' is too long (' + text.length + ' characters, at most ' + max + ').');
+    return text;
+  }
+
+  // The row must still hold the question the admin saw: rows move when a line is
+  // deleted or inserted on the sheet.
+  function assertSameQuestion_(sheet, cols, row, expected) {
+    if (!(row >= APP_CONFIG.ROWS.DATA_START) || row > sheet.getLastRow()) {
+      throw new Error('This question is no longer on the FAQ tab. Click Refresh in the FAQ and try again.');
+    }
+    const current = String(sheet.getRange(row, cols.question + 1).getDisplayValue() || '').trim();
+    if (current !== String(expected || '').trim()) {
+      throw new Error('Row ' + row + ' of the FAQ tab changed since you opened it. Nothing was saved; refresh the FAQ and try again.');
+    }
+  }
+
+  function ask(realUser, payload) {
+    const question = cleanText_(payload && payload.question, APP_CONFIG.FAQ_TAB.MAX_QUESTION, 'question');
+    if (!question) throw new Error('Write a question first.');
+    return withSheet_((sheet, cols, lastCol) => {
+      const out = new Array(lastCol).fill('');
+      if (cols.user >= 0) out[cols.user] = realUser.email || '';
+      if (cols.timestamp >= 0) out[cols.timestamp] = new Date();
+      out[cols.question] = question;
+      const row = Math.max(sheet.getLastRow(), APP_CONFIG.ROWS.HEADERS) + 1;
+      if (row > sheet.getMaxRows()) sheet.insertRowsAfter(sheet.getMaxRows(), 1);
+      sheet.getRange(row, 1, 1, lastCol).setValues([out]);
+    });
+  }
+
+  function answer(effectiveUser, payload) {
+    if (!effectiveUser.isAdmin) throw new Error('Only administrators answer FAQ questions.');
+    const text = cleanText_(payload && payload.answer, APP_CONFIG.FAQ_TAB.MAX_ANSWER, 'answer');
+    return withSheet_((sheet, cols) => {
+      if (cols.answer < 0) throw new Error('The FAQ tab has no "Answer" title on row ' + APP_CONFIG.ROWS.HEADERS + '.');
+      const row = Number(payload && payload.row);
+      assertSameQuestion_(sheet, cols, row, payload && payload.question);
+      sheet.getRange(row, cols.answer + 1).setValue(text);
+    });
+  }
+
+  function remove(effectiveUser, payload) {
+    if (!effectiveUser.isAdmin) throw new Error('Only administrators delete FAQ questions.');
+    return withSheet_((sheet, cols) => {
+      const row = Number(payload && payload.row);
+      assertSameQuestion_(sheet, cols, row, payload && payload.question);
+      sheet.deleteRow(row);
+    });
+  }
+
+  return { read, ask, answer, remove, invalidate, isFaqTitle: isFaqTitle_ };
+})();
+
+function apiGetFaq(opts) {
+  try {
+    return { ok: true, data: FaqModule.read({ force: Boolean(opts && opts.force) }) };
+  } catch (err) {
+    console.error('[apiGetFaq]', err);
+    return { ok: false, error: err.message || String(err) };
+  }
+}
+
+// action: 'ASK' (anyone), 'ANSWER' or 'DELETE' (administrators).
+function apiFaqAction(payload) {
+  try {
+    const ss = SysModule.ensureInitialized(false);
+    const auth = AuthModule.getAuthContext(ss, AuthModule.readUsersFromSheet(ss));
+    const action = String((payload && payload.action) || '').toUpperCase();
+    let data;
+    if (action === 'ASK') data = FaqModule.ask(auth.realUser, payload);
+    else if (action === 'ANSWER') data = FaqModule.answer(auth.effectiveUser, payload);
+    else if (action === 'DELETE') data = FaqModule.remove(auth.effectiveUser, payload);
+    else throw new Error('Unknown FAQ action.');
+    return { ok: true, data: data };
+  } catch (err) {
+    console.error('[apiFaqAction]', err);
+    return { ok: false, error: err.message || String(err) };
+  }
+}
+
 function apiBootstrap() {
   try {
     const cachedMeta = CacheHelper.getSmallJson(CACHE_KEYS.SYS_META);
@@ -4307,6 +4530,10 @@ function onEdit(e) {
 
   if (sName === APP_CONFIG.SYS_SHEETS.USERS || sName === APP_CONFIG.SYS_SHEETS.SNAPSHOTS) {
     SysModule.invalidateSystemMeta();
+    return;
+  }
+  if (FaqModule.isFaqTitle(sName)) {
+    FaqModule.invalidate();
     return;
   }
   if (sName === APP_CONFIG.SYS_SHEETS.CATEGORY_ACCESS) {

@@ -7,7 +7,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import vm from 'node:vm';
 import { fileURLToPath } from 'node:url';
-import { BUDGET_LINE_TYPES, buildAirbusWorkbook, buildWorkbook, readAirbusBudgetTab, buildShiftedTopicWorkbook, createRuntime, readAirbusStructure, SAMPLE_PROJECTS, validationList } from './gas-runtime.mjs';
+import { BUDGET_LINE_TYPES, readAirbusFaqTab, buildAirbusWorkbook, buildWorkbook, readAirbusBudgetTab, buildShiftedTopicWorkbook, createRuntime, readAirbusStructure, SAMPLE_PROJECTS, validationList } from './gas-runtime.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const appDir = path.join(root, 'apps-script');
@@ -80,7 +80,9 @@ this.__app = {
   apiSetCategoryAccess: apiSetCategoryAccess,
   apiSearchPeople: apiSearchPeople,
   apiGetBudgetLines: apiGetBudgetLines,
-  apiSaveBudgetLines: apiSaveBudgetLines
+  apiSaveBudgetLines: apiSaveBudgetLines,
+  apiGetFaq: apiGetFaq,
+  apiFaqAction: apiFaqAction
 };
 `, context, { filename: 'Code.gs' });
   return { app: runtime.sandbox.__app, state: runtime.state, master: runtime.master, sandbox: runtime.sandbox };
@@ -1206,7 +1208,7 @@ check('topic edits and freezing keep the BUDGET lines; creating ES-0005 appended
   const snapshotIds = [...airbus.state.workbooks.values()].filter(book => book !== airbus.master);
   assert.equal(snapshotIds.length, 1);
   const copy = snapshotIds[0];
-  assert.deepEqual(copy.sheets.map(sheet => sheet.name), [MAIN, 'BUDGET']);
+  assert.deepEqual(copy.sheets.map(sheet => sheet.name), [MAIN, 'BUDGET', 'FAQ']);
   assert.deepEqual(budgetCells(copy), budgetAfterCreate());
   const masterBudget = airbus.master.sheets.find(item => item.name === 'BUDGET');
   assert.ok(masterBudget.cells[4][8].dv, 'the master BUDGET tab keeps its dropdowns');
@@ -1521,6 +1523,75 @@ check('a column layout cached by an older Code.gs is dropped, so Actuals and Com
   assert.equal(actuals.finMetric, 'ACTUALS');
   assert.equal(commitments.finMetric, 'COMMITMENTS');
   assert.equal([...book.state.props.keys()].some(key => key.startsWith('PROP_SCHEMA_V6_')), false, 'the old copy is removed');
+});
+
+check('the FAQ tab keeps its structure and reads one question per row', () => {
+  const faq = readAirbusFaqTab();
+  assert.deepEqual(faq.top, ['', '', '', '']);
+  assert.equal(faq.title[0], 'FAQ');
+  assert.equal(faq.groups[0], 'FAQ');
+  assert.deepEqual(faq.headers, ['user', 'Timestamp', 'Question', 'Answer']);
+  const book = loadApp(buildAirbusWorkbook());
+  const boot = must(book.app.apiBootstrap(), 'boot');
+  assert.equal(boot.initialTab.schema.some(col => col.label === 'Question'), false, 'the FAQ tab is not the master tab');
+  const data = must(book.app.apiGetFaq({ force: true }), 'read');
+  assert.equal(data.available, true);
+  assert.equal(data.sheetName, 'FAQ');
+  assert.equal(data.entries.length, 3);
+  assert.equal(data.entries[0].row, 5);
+  assert.equal(data.entries[0].user, 'alex.durand@example.com');
+  assert.match(data.entries[0].answer, /Add budget line/);
+  assert.equal(data.entries[2].answer, '');
+  assert.equal(must(book.app.apiGetFaq({}), 'cached')._fromCache, true);
+  const none = loadApp(buildAirbusWorkbook({ withFaqTab: false }));
+  assert.equal(must(none.app.apiGetFaq({ force: true }), 'no tab').available, false);
+});
+
+check('anyone asks a FAQ question; only administrators answer or delete, on the row they saw', () => {
+  const book = loadApp(buildAirbusWorkbook());
+  must(book.app.apiSetDemoScope({ active: true, role: 'VIEWER', allowed3Digits: [] }), 'viewer');
+  const empty = book.app.apiFaqAction({ action: 'ASK', question: '   ' });
+  assert.equal(empty.ok, false);
+  const asked = must(book.app.apiFaqAction({ action: 'ASK', question: 'Where is the BUDGET tab?' }), 'ask');
+  const mine = asked.entries[asked.entries.length - 1];
+  assert.equal(mine.row, 8);
+  assert.equal(mine.question, 'Where is the BUDGET tab?');
+  assert.ok(mine.user.includes('@'), 'the email of the person who asked');
+  assert.ok(mine.timestamp, 'the time it was asked');
+  assert.equal(mine.answer, '');
+  const denied = book.app.apiFaqAction({ action: 'ANSWER', row: 8, question: mine.question, answer: 'Here.' });
+  assert.equal(denied.ok, false);
+  assert.match(denied.error, /administrators/);
+  must(book.app.apiSetDemoScope({ active: false }), 'back to admin');
+  const stale = book.app.apiFaqAction({ action: 'ANSWER', row: 8, question: 'Another question', answer: 'Here.' });
+  assert.equal(stale.ok, false);
+  assert.match(stale.error, /changed since you opened it/);
+  const answered = must(book.app.apiFaqAction({ action: 'ANSWER', row: 8, question: mine.question, answer: 'In the topic view.' }), 'answer');
+  assert.equal(answered.entries.find(e => e.row === 8).answer, 'In the topic view.');
+  assert.equal(sheetCell(book.master, 'FAQ', 8, 4).v, 'In the topic view.');
+  const removed = must(book.app.apiFaqAction({ action: 'DELETE', row: 6, question: 'Why can\'t I edit some cells?' }), 'delete');
+  assert.equal(removed.entries.length, 3);
+  assert.equal(removed.entries.some(e => e.question === 'Why can\'t I edit some cells?'), false);
+  assert.equal(must(book.app.apiGetFaq({}), 'cache after write').entries.length, 3);
+});
+
+check('slow sheet calls: the page shows them and keeps working (FAQ, pending amounts, milestones)', () => {
+  const html = fs.readFileSync(path.join(appDir, 'Index.html'), 'utf8');
+  assert.match(html, /id="btnFaq"[^>]*onclick="openFaqModal\(\)"/, 'FAQ button in the top bar');
+  assert.match(html, /callServer\('apiGetFaq'/);
+  assert.match(html, /callServer\('apiFaqAction'/);
+  // Year amounts not read yet show a pulsing bar, not a 0, in cells, totals and the k€ cards.
+  assert.match(html, /const AMOUNT_PENDING_HTML = '<span class="amount-pending"/);
+  assert.match(html, /amountsPendingNow\(\) \? AMOUNT_PENDING_HTML/);
+  assert.match(html, /setKpiMoney\('kpiY1Value'/);
+  // Freezing a milestone no longer covers the app with the busy veil.
+  const freeze = html.slice(html.indexOf('async function triggerMilestoneAction'), html.indexOf('async function loadAdminUsers'));
+  assert.equal(/setBusy\(true/.test(freeze), false);
+  assert.match(freeze, /STATE\.milestoneBusy\[milestoneId\]/);
+  // Topic view BUDGET: no Row column, a delete button for added lines only.
+  assert.match(html, /function budgetLineDeletable\(data, line, li, lines\)/);
+  assert.match(html, /budgetHeadHtml\(budgetViewColumns\(data\), false, withActions\)/);
+  assert.match(html, /if \(line\.row\) out\.push\(\{ row: line\.row, remove: true \}\)/);
 });
 
 console.log(process.exitCode ? 'Stopped on the first failed check.' : passed + ' checks passed.');

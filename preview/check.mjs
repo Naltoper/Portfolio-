@@ -6,12 +6,13 @@
  *
  *   node preview/check.mjs [--path=/classic] [--width=1440] [--height=860]
  *     [--edit] [--fold=ES-0001] [--open=ES-0001] [--metric=BUDGET_TYPE:NRC OPEX]
- *     [--eval="JS expression"] [--shot=file.png] [--scale=1]
+ *     [--eval="JS expression"] [--shot=file.png] [--scale=1] [--delay=ms]
  *
  * --edit      turns on Edit table      --fold  unfolds a topic's BUDGET lines
  * --open      opens a topic's view     --metric picks a k€ View value
  * --eval      prints the value of an expression run in the page (after the steps)
  * --shot      saves a screenshot (scale 1 by default; 2 for one a person will see)
+ * --delay     makes every server call take this long (slow Airbus sheet)
  */
 import { spawn } from 'node:child_process';
 import { createRequire } from 'node:module';
@@ -24,7 +25,7 @@ const port = 8800 + Math.floor(Math.random() * 900);
 const { chromium } = createRequire(import.meta.url)('playwright');
 
 const server = spawn(process.execPath, [new URL('./server.mjs', import.meta.url).pathname], {
-  env: { ...process.env, PORT: String(port) }, stdio: ['ignore', 'pipe', 'inherit']
+  env: { ...process.env, PORT: String(port), RPC_DELAY_MS: String(args.delay || 0) }, stdio: ['ignore', 'pipe', 'inherit']
 });
 await new Promise((resolve, reject) => {
   server.stdout.on('data', chunk => { if (String(chunk).includes('listening')) resolve(); });
@@ -42,7 +43,7 @@ try {
   page.on('console', m => { if (m.type() === 'error') errors.push('console: ' + m.text()); });
   await page.goto('http://127.0.0.1:' + port + (args.path || '/'));
   await page.waitForFunction(() => window.__APP_BOOTED__ && !STATE.isSyncingLive && !STATE.rowsLoading &&
-    !['idle', 'loading'].includes(STATE.budget.status), null, { timeout: 20000 });
+    !['idle', 'loading'].includes(STATE.budget.status), null, { timeout: 20000 + 20 * Number(args.delay || 0) });
   if (args.metric) await page.selectOption('#metricSelect', String(args.metric));
   if (args.edit) { await page.locator('#btnGridEdit').click(); await page.waitForTimeout(300); }
   if (args.fold) { await page.locator('.budget-toggle[data-budget-id="' + args.fold + '"]').click(); await page.waitForTimeout(200); }

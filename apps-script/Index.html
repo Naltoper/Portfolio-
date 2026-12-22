@@ -72,6 +72,11 @@
           ↻ Refresh
         </button>
 
+        <!-- FAQ BUTTON (everyone): questions and answers of the FAQ tab -->
+        <button type="button" id="btnFaq" class="btn btn-tonal btn-sm" onclick="openFaqModal()" title="Frequently asked questions">
+          ? FAQ
+        </button>
+
         <!-- DEMO SETTINGS BUTTON (visible for every signed-in user) -->
         <button type="button" id="btnDemoSettings" class="btn btn-demo btn-sm" onclick="openDemoModal()">
           ⚙ Demo Settings
@@ -309,6 +314,38 @@
   <!-- =====================================================================
        ADMINISTRATION MODAL (SNAPSHOTS & USER PERMISSIONS)
        ===================================================================== -->
+  <!-- =====================================================================
+       FAQ MODAL (FAQ TAB OF THE MASTER SHEET)
+       ===================================================================== -->
+  <div id="faqOverlay" class="overlay-backdrop" onclick="if(event.target.id==='faqOverlay') closeFaqModal()">
+    <div class="admin-modal faq-modal" role="dialog" aria-modal="true" aria-labelledby="faqTitle">
+      <div class="pm-header">
+        <div class="pm-header-left">
+          <span class="chip chip-neutral">FAQ</span>
+          <div class="pm-title-wrap">
+            <div class="pm-title" id="faqTitle">Frequently Asked Questions</div>
+          </div>
+        </div>
+        <div class="faq-head-actions">
+          <span class="faq-sync" id="faqSync" hidden><span class="budget-spinner"></span>Updating…</span>
+          <button type="button" class="btn btn-tonal btn-sm" onclick="loadFaq(true)">↻ Refresh</button>
+          <button type="button" class="btn btn-ghost btn-sm" onclick="closeFaqModal()">✕ Close</button>
+        </div>
+      </div>
+      <div class="faq-body">
+        <div class="faq-tools">
+          <input type="search" id="faqSearch" class="faq-search" placeholder="Search the questions and answers…" oninput="renderFaq()" autocomplete="off">
+        </div>
+        <div id="faqList" class="faq-list"></div>
+        <form class="faq-ask" onsubmit="event.preventDefault(); askFaqQuestion();">
+          <label class="faq-ask-label" for="faqQuestion">Ask a question</label>
+          <textarea id="faqQuestion" class="faq-textarea" rows="3" maxlength="2000" placeholder="Your question. It is added to the FAQ tab with your email; an administrator answers it here."></textarea>
+          <div class="faq-ask-actions"><button type="submit" class="btn btn-primary btn-sm" id="faqAskBtn">Send question</button></div>
+        </form>
+      </div>
+    </div>
+  </div>
+
   <div id="adminOverlay" class="overlay-backdrop" onclick="if(event.target.id==='adminOverlay') closeAdminModal()">
     <div class="admin-modal" role="dialog" aria-modal="true">
       <div class="pm-header">
@@ -460,7 +497,8 @@
     document.addEventListener('keydown', (e) => {
       if (e.key !== 'Escape') return;
       if (typeof closeAllCustomFilterMenus === 'function' && closeAllCustomFilterMenus()) return;
-      if (document.getElementById('demoOverlay').classList.contains('is-open')) closeDemoModal();
+      if (document.getElementById('faqOverlay').classList.contains('is-open')) closeFaqModal();
+      else if (document.getElementById('demoOverlay').classList.contains('is-open')) closeDemoModal();
       else if (document.getElementById('adminOverlay').classList.contains('is-open')) closeAdminModal();
       else if (STATE.modal.isOpen) closeProjectOverlay();
     });
@@ -532,6 +570,7 @@
         activateTabPayload(boot.initialTab, true);
         document.getElementById('bootLoader').style.display = 'none';
         loadBudget(false);
+        setTimeout(() => loadFaq(false).catch(() => {}), 1500);
 
         if (STATE.rowsLoading) loadRemainingRows();
         else if (!STATE.isLiveSynced) runInitialLiveSync();
@@ -2340,7 +2379,7 @@
     }
 
     function totalCellHtml(item) {
-      if (item.amountsPending) return '<span class="num-zero" title="Reading the BUDGET tab…">…</span>';
+      if (item.amountsPending) return AMOUNT_PENDING_HTML;
       if (!item.rowHasAnyAmount && item.rowTotal === 0) return '<span class="num-zero">—</span>';
       return '<span class="num-val" style="font-weight:700;">' + formatKiloEuro(item.rowTotal) + '</span>';
     }
@@ -2350,8 +2389,8 @@
         '<td class="sticky-col-1">TOTAL</td><td class="sticky-col-2"></td><td class="sticky-col-3">' + count + ' topic(s)</td><td colspan="4"></td>' +
         '<td class="num-col" data-foot="ACTUALS"><span class="num-val" style="font-weight:700;">' + formatKiloEuro(actualsTotal) + '</span></td>' +
         '<td class="num-col" data-foot="COMMITMENTS"><span class="num-val" style="font-weight:700;">' + formatKiloEuro(commitmentsTotal) + '</span></td>' +
-        STATE.years.map(yr => '<td class="num-col" data-foot="Y' + yr + '"><span class="num-val" style="font-weight:700;">' + formatKiloEuro(colTotals[yr] || 0) + '</span></td>').join('') +
-        '<td class="num-col" data-foot="TOTAL"><span class="num-val" style="font-weight:700; color:var(--brand-blue);">' + formatKiloEuro(grandTotal) + '</span></td>' +
+        STATE.years.map(yr => '<td class="num-col" data-foot="Y' + yr + '">' + (amountsPendingNow() ? AMOUNT_PENDING_HTML : '<span class="num-val" style="font-weight:700;">' + formatKiloEuro(colTotals[yr] || 0) + '</span>') + '</td>').join('') +
+        '<td class="num-col" data-foot="TOTAL">' + (amountsPendingNow() ? AMOUNT_PENDING_HTML : '<span class="num-val" style="font-weight:700; color:var(--brand-blue);">' + formatKiloEuro(grandTotal) + '</span>') + '</td>' +
       '</tr>';
     }
 
@@ -2891,15 +2930,11 @@
       const foot = STATE.gridFoot;
       if (!foot) return;
       const refYear = STATE.years.includes(2027) ? 2027 : STATE.years[0];
-      const yText = formatKiloEuro(foot.colTotals[refYear] || 0) + ' k€';
-      const yEl = document.getElementById('kpiY1Value');
-      if (yEl && yEl.textContent !== yText) yEl.textContent = yText;
+      setKpiMoney('kpiY1Value', formatKiloEuro(foot.colTotals[refYear] || 0) + ' k€');
       let opSum = 0;
       const horizon = [2028, 2029, 2030, 2031, 2032];
       for (let i = 0; i < horizon.length; i++) opSum += foot.colTotals[horizon[i]] || 0;
-      const opText = formatKiloEuro(opSum) + ' k€';
-      const opEl = document.getElementById('kpiOpRangeValue');
-      if (opEl && opEl.textContent !== opText) opEl.textContent = opText;
+      setKpiMoney('kpiOpRangeValue', formatKiloEuro(opSum) + ' k€');
     }
 
     function hideRowIfFilteredOut(row) {
@@ -3243,6 +3278,16 @@
       if (td && !td.querySelector('.grid-input')) td.innerHTML = amountInner(cellObj);
     }
 
+    // The k€ cards wait for the BUDGET tab like the year columns do.
+    function setKpiMoney(id, text) {
+      const el = document.getElementById(id);
+      if (!el) return;
+      const pending = amountsPendingNow();
+      el.classList.toggle('is-pending', pending);
+      if (pending) { if (!el.querySelector('.amount-pending')) el.innerHTML = AMOUNT_PENDING_HTML; return; }
+      if (el.textContent !== text) el.textContent = text;
+    }
+
     function updateKpiCards(enriched, totalAllCount, colTotals) {
       const payload = STATE.tabCache[STATE.activeTabId], cm = STATE.colMap;
       document.getElementById('kpiCount').textContent = enriched.length.toLocaleString('en-GB');
@@ -3253,12 +3298,12 @@
       const refYear = STATE.years.includes(2027) ? 2027 : STATE.years[0];
       const ms = document.getElementById('metricSelect');
       document.getElementById('kpiY1Label').textContent = 'Year ' + refYear + ' (k€)';
-      document.getElementById('kpiY1Value').textContent = formatKiloEuro(colTotals[refYear] || 0) + ' k€';
+      setKpiMoney('kpiY1Value', formatKiloEuro(colTotals[refYear] || 0) + ' k€');
       document.getElementById('kpiY1Sub').textContent = ms.options[ms.selectedIndex].text.replace('k€ View: ', '');
 
       let opSum = 0;
       [2028, 2029, 2030, 2031, 2032].forEach(y => { opSum += (colTotals[y] || 0); });
-      document.getElementById('kpiOpRangeValue').textContent = formatKiloEuro(opSum) + ' k€';
+      setKpiMoney('kpiOpRangeValue', formatKiloEuro(opSum) + ' k€');
 
       let valCnt = 0, prioCnt = 0;
       enriched.forEach(it => {
@@ -3315,8 +3360,12 @@
       return '<span class="chip ' + cls + '">' + escHtml(str) + '</span>';
     }
 
+    // A year amount the BUDGET tab has not given yet: a pulsing bar, never a 0.
+    const AMOUNT_PENDING_HTML = '<span class="amount-pending" title="Reading the BUDGET tab…" aria-label="Loading"></span>';
+    function amountsPendingNow() { return STATE.amountSource === 'BUDGET_PENDING'; }
+
     function amountInner(cellObj) {
-      if (cellObj && cellObj.pending) return '<span class="num-zero" title="Reading the BUDGET tab…">…</span>';
+      if (cellObj && cellObj.pending) return AMOUNT_PENDING_HTML;
       if (!cellObj || !cellObj.hasAny || cellObj.val === 0) {
         return '<span class="num-zero">' + (cellObj && cellObj.hasAny ? '0' : '—') + '</span>';
       }
@@ -4918,7 +4967,10 @@
         const metaText = hasPhoto ? ('Latest snapshot: ' + formatLongDate(m.frozenAt) + (m.frozenBy ? ' by ' + m.frozenBy : '')) : 'No snapshot generated yet.';
 
         let btns = '';
-        if (!hasPhoto) {
+        const busy = STATE.milestoneBusy && STATE.milestoneBusy[m.id];
+        if (busy) {
+          btns = '<span class="chip chip-amber faq-chip"><span class="budget-spinner"></span>' + escHtml(busy) + '</span>';
+        } else if (!hasPhoto) {
           btns += '<button type="button" class="btn btn-primary-blue btn-sm" onclick="triggerMilestoneAction(\'' + escAttr(m.id) + '\', \'FREEZE\')">Freeze &amp; Publish ' + escHtml(m.label) + '</button>';
         } else if (!isUnlocked) {
           btns += '<button type="button" class="btn btn-tonal btn-sm" onclick="triggerMilestoneAction(\'' + escAttr(m.id) + '\', \'UNLOCK\')">Unlock (existing snapshot)</button>';
@@ -4942,8 +4994,13 @@
       };
       if (!confirm(msgs[action] || 'Confirm?')) return;
 
+      // The Drive copy takes 5 to 15 seconds: the card shows it, the rest of the
+      // app stays usable, and a toast says when it is done.
       const isCopy = (action === 'FREEZE' || action === 'REFREEZE');
-      setBusy(true, isCopy ? ('Creating Snapshot ' + milestoneId + '…') : 'Updating milestone…', isCopy ? 'Duplicating in Drive and flattening formulas (5 to 15 sec)' : '');
+      STATE.milestoneBusy = STATE.milestoneBusy || {};
+      if (STATE.milestoneBusy[milestoneId]) return;
+      STATE.milestoneBusy[milestoneId] = isCopy ? 'Creating the snapshot in Drive (5 to 15 sec)…' : 'Updating…';
+      renderAdminMilestoneCards();
       try {
         const res = await callServer('apiAdminMilestoneAction', { milestoneId, action });
         STATE.milestones = res.milestones || STATE.milestones;
@@ -4960,7 +5017,8 @@
       } catch (err) {
         showToast(err.message, 'error', 7000);
       } finally {
-        setBusy(false);
+        delete STATE.milestoneBusy[milestoneId];
+        renderAdminMilestoneCards();
       }
     }
 
@@ -5486,6 +5544,205 @@
         const scopeHtml = (u.allowed3Digits && u.allowed3Digits.length) ? u.allowed3Digits.map(d => '<span class="chip chip-3d" style="margin-right:4px;">' + escHtml(d) + '</span>').join('') : '<span class="num-zero">Read-only</span>';
         return '<tr><td style="font-weight:600;">' + escHtml(u.displayName || '') + '</td><td>' + escHtml(u.email) + '</td><td>' + roleChip + '</td><td>' + scopeHtml + '</td><td style="text-align:right; white-space:nowrap;"><button type="button" class="btn btn-tonal btn-sm" onclick="prefillUserForm(' + idx + ')">Edit</button> <button type="button" class="btn btn-danger-ghost btn-sm" onclick="removeUserAccess(\'' + escAttr(u.email) + '\')">Remove</button></td></tr>';
       }).join('');
+    }
+
+
+    // =========================================================================
+    // 5b. FAQ — the FAQ tab of the master sheet (user, Timestamp, Question, Answer)
+    // Read in the background after boot; every write is shown at once and
+    // confirmed by the sheet, so nothing waits on a slow call.
+    // =========================================================================
+    function faqState() {
+      if (!STATE.faq) STATE.faq = { status: 'idle', data: null, error: '', promise: null, seq: 0, pending: [], editing: {}, saving: {} };
+      return STATE.faq;
+    }
+
+    function loadFaq(force) {
+      const st = faqState();
+      if (st.promise && !force) return st.promise;
+      const seq = ++st.seq;
+      if (!st.data) st.status = 'loading';
+      st.refreshing = true;
+      renderFaq();
+      const run = callServer('apiGetFaq', { force: Boolean(force) }).then(data => {
+        if (seq !== st.seq) return;
+        st.data = data || { available: false };
+        st.status = data && data.available ? 'ready' : 'unavailable';
+        st.error = '';
+      }, err => {
+        if (seq !== st.seq) return;
+        st.error = err.message || String(err);
+        if (!st.data) st.status = 'error';
+        else showToast('Could not refresh the FAQ: ' + st.error, 'error');
+      }).finally(() => {
+        if (seq === st.seq) { st.refreshing = false; st.promise = null; }
+        renderFaq();
+      });
+      st.promise = run;
+      return run;
+    }
+
+    function openFaqModal() {
+      const st = faqState();
+      document.getElementById('faqOverlay').classList.add('is-open');
+      renderFaq();
+      // A copy read more than a minute ago is shown at once and refreshed behind it.
+      const age = st.data && st.data.readAt ? Date.now() - st.data.readAt : Infinity;
+      if (!st.data || st.data._fromCache || age > 60000) loadFaq(Boolean(st.data));
+      setTimeout(() => { const q = document.getElementById('faqSearch'); if (q) q.focus(); }, 30);
+    }
+
+    function closeFaqModal() {
+      document.getElementById('faqOverlay').classList.remove('is-open');
+    }
+
+    function faqEntryHtml(entry, isAdmin) {
+      const key = String(entry.row);
+      const st = faqState();
+      const saving = st.saving[key];
+      const editing = isAdmin && Object.prototype.hasOwnProperty.call(st.editing, key);
+      const meta = [entry.user, entry.timestamp].filter(Boolean).map(escHtml).join(' · ');
+      const status = entry.pendingAsk
+        ? '<span class="chip chip-amber faq-chip"><span class="budget-spinner"></span>Sending…</span>'
+        : (saving ? '<span class="chip chip-amber faq-chip"><span class="budget-spinner"></span>' + escHtml(saving) + '</span>'
+          : (entry.answer ? '' : '<span class="chip chip-neutral faq-chip">Waiting for an answer</span>'));
+      const answer = editing
+        ? '<textarea class="faq-textarea" id="faqAnswer_' + key + '" rows="4" maxlength="10000" placeholder="Write the answer…">' + escHtml(st.editing[key]) + '</textarea>' +
+          '<div class="faq-entry-actions">' +
+            '<button type="button" class="btn btn-ghost btn-sm" onclick="cancelFaqAnswer(' + entry.row + ')">Cancel</button>' +
+            '<button type="button" class="btn btn-primary btn-sm" onclick="saveFaqAnswer(' + entry.row + ')">Save answer</button>' +
+          '</div>'
+        : (entry.answer ? '<div class="faq-answer">' + escHtml(entry.answer) + '</div>' : '');
+      const adminActions = isAdmin && !editing && !entry.pendingAsk && !saving
+        ? '<div class="faq-entry-actions">' +
+            '<button type="button" class="btn btn-tonal btn-sm" onclick="editFaqAnswer(' + entry.row + ')">' + (entry.answer ? 'Edit answer' : 'Answer') + '</button>' +
+            '<button type="button" class="btn btn-ghost btn-sm faq-delete" onclick="deleteFaqEntry(' + entry.row + ')">Delete</button>' +
+          '</div>'
+        : '';
+      return '<article class="faq-entry' + (entry.answer ? '' : ' is-open-question') + (entry.pendingAsk || saving ? ' is-busy' : '') + '">' +
+          '<div class="faq-q"><span class="faq-q-mark">Q</span><span class="faq-q-text">' + escHtml(entry.question) + '</span>' + status + '</div>' +
+          (meta ? '<div class="faq-meta">' + meta + '</div>' : '') +
+          answer + adminActions +
+        '</article>';
+    }
+
+    function renderFaq() {
+      const list = document.getElementById('faqList');
+      if (!list) return;
+      const st = faqState();
+      const sync = document.getElementById('faqSync');
+      if (sync) sync.hidden = !(st.refreshing && st.data);
+      const askBtn = document.getElementById('faqAskBtn');
+      if (askBtn) askBtn.disabled = st.status === 'unavailable';
+      if (st.status === 'loading' || st.status === 'idle') {
+        list.innerHTML = '<div class="budget-note is-loading"><span class="budget-spinner"></span>Loading the FAQ tab…</div>';
+        return;
+      }
+      if (st.status === 'error') {
+        list.innerHTML = '<div class="budget-note is-error">Could not read the FAQ tab: ' + escHtml(st.error) +
+          ' <button type="button" class="btn btn-tonal btn-sm" onclick="loadFaq(true)">Retry</button></div>';
+        return;
+      }
+      if (st.status === 'unavailable') {
+        list.innerHTML = '<div class="budget-note">' + escHtml((st.data && st.data.error) || 'This spreadsheet has no FAQ tab.') + '</div>';
+        return;
+      }
+      const isAdmin = Boolean(STATE.user && STATE.user.isAdmin);
+      const q = String((document.getElementById('faqSearch') || {}).value || '').trim().toLowerCase();
+      const all = (st.data.entries || []).concat(st.pending);
+      const shown = q ? all.filter(e => (e.question + ' ' + e.answer + ' ' + e.user).toLowerCase().indexOf(q) !== -1) : all;
+      const answered = shown.filter(e => e.answer);
+      const open = shown.filter(e => !e.answer);
+      if (!shown.length) {
+        list.innerHTML = '<div class="budget-note">' + (q ? 'No question matches "' + escHtml(q) + '".' : 'No question yet. Ask the first one below.') + '</div>';
+        return;
+      }
+      const group = (title, items) => items.length
+        ? '<div class="faq-group-title">' + title + ' <span class="pm-cat-count">' + items.length + '</span></div>' + items.map(e => faqEntryHtml(e, isAdmin)).join('')
+        : '';
+      // Keep a half-written answer while the list redraws.
+      Object.keys(st.editing).forEach(key => {
+        const el = document.getElementById('faqAnswer_' + key);
+        if (el) st.editing[key] = el.value;
+      });
+      list.innerHTML = group('Answered', answered) + group('Waiting for an answer', open);
+    }
+
+    function faqEntry(row) {
+      const st = faqState();
+      return ((st.data && st.data.entries) || []).find(e => e.row === row) || null;
+    }
+
+    async function askFaqQuestion() {
+      const st = faqState();
+      const box = document.getElementById('faqQuestion');
+      const question = String(box.value || '').trim();
+      if (!question) { box.focus(); showToast('Write a question first.', 'error'); return; }
+      const temp = { row: -Date.now(), user: (STATE.realUser && STATE.realUser.email) || '', timestamp: 'now', question: question, answer: '', pendingAsk: true };
+      st.pending.push(temp);
+      box.value = '';
+      renderFaq();
+      try {
+        const data = await callServer('apiFaqAction', { action: 'ASK', question: question });
+        st.data = data; st.status = 'ready';
+        showToast('Question added to the FAQ tab.', 'success');
+      } catch (err) {
+        if (!box.value) box.value = question;
+        showToast('Your question was not sent: ' + (err.message || err), 'error', 7000);
+      } finally {
+        st.pending = st.pending.filter(e => e !== temp);
+        renderFaq();
+      }
+    }
+
+    function editFaqAnswer(row) {
+      const entry = faqEntry(row);
+      if (!entry) return;
+      faqState().editing[String(row)] = entry.answer || '';
+      renderFaq();
+      const el = document.getElementById('faqAnswer_' + row);
+      if (el) el.focus();
+    }
+
+    function cancelFaqAnswer(row) {
+      delete faqState().editing[String(row)];
+      renderFaq();
+    }
+
+    async function runFaqWrite(row, label, payload, applyLocal) {
+      const st = faqState();
+      const key = String(row);
+      const before = st.data;
+      st.saving[key] = label;
+      if (applyLocal) st.data = Object.assign({}, st.data, { entries: applyLocal(st.data.entries.slice()) });
+      renderFaq();
+      try {
+        st.data = await callServer('apiFaqAction', payload);
+      } catch (err) {
+        st.data = before;
+        showToast(err.message || String(err), 'error', 7000);
+        if (/changed since|no longer on/.test(err.message || '')) loadFaq(true);
+      } finally {
+        delete st.saving[key];
+        renderFaq();
+      }
+    }
+
+    function saveFaqAnswer(row) {
+      const st = faqState();
+      const entry = faqEntry(row);
+      const el = document.getElementById('faqAnswer_' + row);
+      if (!entry || !el) return;
+      const answer = el.value.trim();
+      delete st.editing[String(row)];
+      runFaqWrite(row, 'Saving…', { action: 'ANSWER', row: row, question: entry.question, answer: answer },
+        entries => entries.map(e => (e.row === row ? Object.assign({}, e, { answer: answer }) : e)));
+    }
+
+    function deleteFaqEntry(row) {
+      const entry = faqEntry(row);
+      if (!entry || !confirm('Delete this question from the FAQ tab?\n\n' + entry.question)) return;
+      runFaqWrite(row, 'Deleting…', { action: 'DELETE', row: row, question: entry.question }, null);
     }
 
     // =========================================================================
