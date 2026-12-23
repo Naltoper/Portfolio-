@@ -487,13 +487,13 @@
   .budget-table .budget-input.is-num::-webkit-inner-spin-button { -webkit-appearance: none; margin: 0; }
   .budget-table select.budget-input { padding-right: 2px; text-overflow: ellipsis; }
   /* Topic view: the whole line fits the window; each cell shrinks with it. */
-  #pmBudgetBody .budget-table { width: 100%; table-layout: fixed; }
-  #pmBudgetBody .budget-table th, #pmBudgetBody .budget-table td { padding: 5px 3px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-  #pmBudgetBody .budget-table thead th { font-size: 10.5px; }
-  #pmBudgetBody .budget-table th.budget-act-col, #pmBudgetBody .budget-table td.budget-act-col { padding: 0; text-align: center; overflow: visible; }
+  .budget-section .budget-table { width: 100%; table-layout: fixed; }
+  .budget-section .budget-table th, .budget-section .budget-table td { padding: 5px 3px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .budget-section .budget-table thead th { font-size: 10.5px; }
+  .budget-section .budget-table th.budget-act-col, .budget-section .budget-table td.budget-act-col { padding: 0; text-align: center; overflow: visible; }
   .budget-table tr.is-new td:first-child { box-shadow: inset 3px 0 0 var(--brand-green); }
   .budget-table tr.is-removed td:not(.budget-act-col) { text-decoration: line-through; color: var(--text-muted); background: var(--red-soft); }
-  #pmBudgetBody .budget-table th.num, #pmBudgetBody .budget-table td.num { text-align: right; }
+  .budget-section .budget-table th.num, .budget-section .budget-table td.num { text-align: right; }
   .budget-remove {
     width: 18px; height: 18px; padding: 0; border: 0; border-radius: 50%;
     background: transparent; color: var(--text-muted); cursor: pointer; font-size: 11px; line-height: 18px;

@@ -7,7 +7,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import vm from 'node:vm';
 import { fileURLToPath } from 'node:url';
-import { BUDGET_LINE_TYPES, readAirbusFaqTab, buildAirbusWorkbook, buildWorkbook, readAirbusBudgetTab, buildShiftedTopicWorkbook, createRuntime, readAirbusStructure, SAMPLE_PROJECTS, validationList } from './gas-runtime.mjs';
+import { BUDGET_LINE_TYPES, FOOTPRINT_LISTS, readAirbusFootprintTab, readAirbusFaqTab, buildAirbusWorkbook, buildWorkbook, readAirbusBudgetTab, buildShiftedTopicWorkbook, createRuntime, readAirbusStructure, SAMPLE_PROJECTS, validationList } from './gas-runtime.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const appDir = path.join(root, 'apps-script');
@@ -81,6 +81,8 @@ this.__app = {
   apiSearchPeople: apiSearchPeople,
   apiGetBudgetLines: apiGetBudgetLines,
   apiSaveBudgetLines: apiSaveBudgetLines,
+  apiGetFootprintLines: apiGetFootprintLines,
+  apiSaveFootprintLines: apiSaveFootprintLines,
   apiGetFaq: apiGetFaq,
   apiFaqAction: apiFaqAction
 };
@@ -1209,7 +1211,7 @@ check('topic edits and freezing keep the BUDGET lines; creating ES-0005 appended
   const snapshotIds = [...airbus.state.workbooks.values()].filter(book => book !== airbus.master);
   assert.equal(snapshotIds.length, 1);
   const copy = snapshotIds[0];
-  assert.deepEqual(copy.sheets.map(sheet => sheet.name), [MAIN, 'BUDGET', 'FAQ']);
+  assert.deepEqual(copy.sheets.map(sheet => sheet.name), [MAIN, 'BUDGET', 'Footprint', 'FAQ']);
   assert.deepEqual(budgetCells(copy), budgetAfterCreate());
   const masterBudget = airbus.master.sheets.find(item => item.name === 'BUDGET');
   assert.ok(masterBudget.cells[4][8].dv, 'the master BUDGET tab keeps its dropdowns');
@@ -1475,14 +1477,18 @@ check('new BUDGET lines take the formulas, number formats and dropdowns of the l
   assert.equal(sheetCell(app.master, 'BUDGET', 11, 1).v, 'ES-0003');
 });
 
-check('the page unfolds BUDGET lines in the table and edits them in the topic view', () => {
+check('the page unfolds BUDGET lines in the table and edits BUDGET and Footprint lines in the topic view', () => {
   const html = fs.readFileSync(path.join(appDir, 'Index.html'), 'utf8');
-  for (const name of ['toggleBudgetRow', 'placeBudgetSubrows', 'initModalBudget', 'addModalBudgetLine', 'persistBudgetWrite', 'budgetInlineCell', 'commitBudgetInline', 'takeBudgetPending']) {
+  for (const name of ['toggleBudgetRow', 'placeBudgetSubrows', 'initModalBudget', 'initModalLineTab', 'addModalLine', 'removeModalLine', 'persistLineWrite', 'persistBudgetWrite', 'budgetInlineCell', 'commitBudgetInline', 'takeBudgetPending']) {
     assert.match(html, new RegExp('function ' + name + '\\('));
   }
-  assert.match(html, /callServer\('apiGetBudgetLines'/);
-  assert.match(html, /callServer\('apiSaveBudgetLines'/);
+  assert.match(html, /callServer\(LINE_TABS\[kind\]\.getApi/);
+  assert.match(html, /callServer\(LINE_TABS\[kind\]\.saveApi/);
+  assert.match(html, /getApi: 'apiGetBudgetLines', saveApi: 'apiSaveBudgetLines'/);
+  assert.match(html, /getApi: 'apiGetFootprintLines', saveApi: 'apiSaveFootprintLines'/);
+  assert.match(html, /const LINE_TAB_KINDS = \['budget', 'footprint'\];/);
   assert.match(html, /budgetLines: job && job\.budgetLines/);
+  assert.match(html, /footprintLines: job && job\.footprintLines/);
   assert.match(html, /contenteditable="plaintext-only"/);
   assert.match(html, /tablePendingCount\(\)/);
 });
@@ -1606,8 +1612,9 @@ check('every loading and saving shows bottom right, and only there', () => {
   assert.match(css, /\.corner-stack \{ position: fixed; right: 24px; bottom: 24px;/);
   // Every server call the page makes has its line, or runs its own (row paging).
   const labels = html.slice(html.indexOf('const ACTIVITY_LABELS = {'), html.indexOf('function activityStart('));
-  const called = [...new Set([...html.matchAll(/callServer\('(api[A-Za-z]+)'/g)].map(m => m[1]))];
-  assert.ok(called.length >= 14, 'found the server calls');
+  // Direct calls, and the line tabs' calls (named in LINE_TABS).
+  const called = [...new Set([...html.matchAll(/callServer\('(api[A-Za-z]+)'/g), ...html.matchAll(/(?:getApi|saveApi): '(api[A-Za-z]+)'/g)].map(m => m[1]))];
+  assert.ok(called.length >= 16, 'found the server calls');
   called.forEach(fn => {
     if (fn === 'apiLoadMoreRows') return;
     assert.match(labels, new RegExp('\\b' + fn + ': '), fn + ' shows in the activity panel');
@@ -1622,6 +1629,87 @@ check('every loading and saving shows bottom right, and only there', () => {
   ].forEach(text => assert.equal(html.includes(text), false, text + ' is gone'));
   assert.equal(/class="spinner"/.test(html), false, 'no full-screen spinner');
   assert.equal(css.includes('.busy-veil'), false);
+});
+
+check('the FOOTPRINT tab: same structure, lines per topic with dropdowns, never the master tab', () => {
+  const tab = readAirbusFootprintTab();
+  assert.deepEqual(tab.top, ['', '', '', '', '', '']);
+  assert.equal(tab.title[0], 'FOOTPRINT');
+  assert.deepEqual(tab.groups, ['', '', '', '', '', '']);
+  assert.deepEqual(tab.headers, ['Topic ID S&S', 'Region', 'Country', 'Entity', 'Site', 'Deployment date']);
+  const book = loadApp(buildAirbusWorkbook());
+  const boot = must(book.app.apiBootstrap(), 'boot');
+  assert.equal(boot.initialTab.schema.some(col => col.label === 'Deployment date'), false, 'not the master tab');
+  const data = must(book.app.apiGetFootprintLines({ force: true }), 'read');
+  assert.equal(data.available, true);
+  assert.equal(data.sheetName, 'Footprint');
+  assert.equal(data.idCol, 0);
+  assert.equal(data.typeCol, -1, 'no line type');
+  const col = label => data.columns.find(c => c.label === label);
+  ['Region', 'Country', 'Entity', 'Site'].forEach(label => {
+    assert.equal(col(label).type, 'select', label + ' is a dropdown');
+    assert.deepEqual(choiceList(col(label).options), FOOTPRINT_LISTS[label]);
+    assert.equal(col(label).catL1, 'FOOTPRINT');
+  });
+  assert.equal(col('Deployment date').type, 'date');
+  const es1 = data.lines.filter(line => line.id === 'ES-0001');
+  assert.equal(es1.length, 2);
+  assert.equal(es1[0].v[2], 'France');
+  assert.equal(es1[0].v[5], '2026-03-15');
+  assert.equal(data.lines.length, 4);
+  assert.equal(must(book.app.apiGetFootprintLines({}), 'cached')._fromCache, true);
+});
+
+check('FOOTPRINT lines are edited, added and deleted like BUDGET lines; a new topic gets one', () => {
+  const book = loadApp(buildAirbusWorkbook());
+  const boot = must(book.app.apiBootstrap(), 'boot');
+  const data = must(book.app.apiGetFootprintLines({ force: true }), 'read');
+  const sheet = () => book.master.sheets.find(item => item.name === 'Footprint');
+  const first = data.lines.find(line => line.id === 'ES-0002');
+  const edited = must(book.app.apiSaveFootprintLines({
+    projectId: 'ES-0002', headerSig: data.headerSig,
+    lines: [{ row: first._row, base: { 4: first.v[4] }, values: { 4: 'Site North' } }]
+  }), 'edit');
+  assert.equal(edited.lines[0].v[4], 'Site North');
+  assert.equal(edited.lines[0].v[5], '2027-01-10', 'a saved line keeps its date as yyyy-mm-dd');
+  assert.equal(sheetCell(book.master, 'Footprint', first._row, 5).v, 'Site North');
+  const added = must(book.app.apiSaveFootprintLines({
+    projectId: 'ES-0002', headerSig: data.headerSig,
+    lines: [{ row: 0, values: { 1: 'Europe', 2: 'Spain', 3: 'Entity Alpha', 4: 'Site South', 5: '2027-06-30' } }]
+  }), 'add');
+  assert.equal(added.lines.length, 2);
+  const extra = added.lines.find(line => line._row !== first._row);
+  assert.equal(extra.v[2], 'Spain');
+  assert.equal(extra.v[0], 'ES-0002');
+  const kept = book.app.apiSaveFootprintLines({ projectId: 'ES-0002', headerSig: data.headerSig, lines: [{ row: first._row, remove: true }] });
+  assert.equal(kept.ok, false, 'the first line of a topic stays');
+  assert.match(kept.error, /only added lines can be deleted/);
+  const rows = sheet().cells.length;
+  const removed = must(book.app.apiSaveFootprintLines({ projectId: 'ES-0002', headerSig: data.headerSig, lines: [{ row: extra._row, remove: true }] }), 'delete');
+  assert.equal(removed.lines.length, 1);
+  assert.equal(sheet().cells.length, rows - 1);
+  // Creating a topic writes its FOOTPRINT lines: the form's, or one with just the ID.
+  const roles = role => boot.initialTab.schema.find(c => c.role === role);
+  const created = must(book.app.apiSaveProject({
+    mode: 'CREATE', expectedHeaderSig: boot.initialTab.headerSig,
+    valuesByKey: { [roles('TOPIC_TYPE').key]: 'Operational', [roles('NAME').key]: 'Footprint test', [roles('OWNER_3D').key]: 'ESA' },
+    footprintLines: [{ values: { 1: 'Asia', 2: 'Singapore', 4: 'Site East' } }, { values: { 1: 'Europe', 2: 'France' } }]
+  }), 'create');
+  const id = created.projectRow._id;
+  assert.equal(created.footprint.lines.length, 2);
+  assert.deepEqual(plain(created.footprint.lines.map(line => line.v[2])), ['Singapore', 'France']);
+  const bare = must(book.app.apiSaveProject({
+    mode: 'CREATE', expectedHeaderSig: boot.initialTab.headerSig,
+    valuesByKey: { [roles('TOPIC_TYPE').key]: 'Operational', [roles('NAME').key]: 'No footprint', [roles('OWNER_3D').key]: 'ESA' }
+  }), 'create without footprint');
+  assert.equal(bare.footprint.lines.length, 1);
+  assert.equal(bare.footprint.lines[0].id, bare.projectRow._id);
+  assert.notEqual(id, bare.projectRow._id);
+  // Outside the editor's scope, nothing is written.
+  must(book.app.apiSetDemoScope({ active: true, role: 'EDITOR', allowed3Digits: ['ESV'] }), 'editor ESV');
+  const denied = book.app.apiSaveFootprintLines({ projectId: 'ES-0001', headerSig: data.headerSig, lines: [{ row: 0, values: { 1: 'Asia' } }] });
+  assert.equal(denied.ok, false);
+  assert.match(denied.error, /outside your current scope/);
 });
 
 console.log(process.exitCode ? 'Stopped on the first failed check.' : passed + ' checks passed.');

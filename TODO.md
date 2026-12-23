@@ -11,6 +11,9 @@ Statuts : **Terminé** ou **Non fait**.
 | Ne plus copier les bordures de la dernière ligne quand on crée un topic | Non fait |
 | Écrire le cache en moins d'appels (aujourd'hui un appel par morceau) | Non fait |
 | Tester avec la vraie latence de Google Sheets (voir détail ci-dessous) | Non fait |
+| Onglet Footprint : catégorie dans la fiche topic (création et modification) | Terminé |
+| Vérifier l'onglet Footprint sur le vrai Sheet (listes, format de la date) | Non fait |
+| Supprimer à la main les colonnes Region, Country, Entity, Site de l'onglet principal | Non fait |
 
 ## Détail : tester avec la vraie latence
 

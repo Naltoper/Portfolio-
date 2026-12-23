@@ -47,6 +47,16 @@ const APP_CONFIG = Object.freeze({
 
   // FAQ tab: rows 2 and 3 hold "FAQ", row 4 the titles user, Timestamp,
   // Question, Answer; one question per row from row 5. Columns found by title.
+  // "Footprint" tab: where a topic is deployed. Same layout as BUDGET (row 2
+  // "FOOTPRINT", row 4 titles Topic ID S&S, Region, Country, Entity, Site,
+  // Deployment date); one row per site, any number per topic. No line type.
+  // It replaces the Region / Country / Entity / Site columns of the master tab,
+  // which stay in place until they are deleted from the sheet by hand.
+  FOOTPRINT_TAB: {
+    ALIASES: ['Footprint', 'FOOTPRINT'],
+    SCAN_ROWS: 8
+  },
+
   FAQ_TAB: {
     ALIASES: ['FAQ', 'Faq'],
     MAX_QUESTION: 2000,
@@ -85,6 +95,7 @@ const CACHE_KEYS = Object.freeze({
   LAST_WRITE_TS: 'LIVE_WRITE_TS_' + CACHE_VERSION + '_' + APP_CONFIG.MASTER_SPREADSHEET_ID,
   CATEGORY_ACCESS: 'CAT_ACCESS_SHEET_' + CACHE_VERSION + '_' + APP_CONFIG.MASTER_SPREADSHEET_ID,
   BUDGET_TAB: 'BUDGET_TAB_' + CACHE_VERSION + '_' + APP_CONFIG.MASTER_SPREADSHEET_ID,
+  FOOTPRINT_TAB: 'FOOTPRINT_TAB_' + CACHE_VERSION + '_' + APP_CONFIG.MASTER_SPREADSHEET_ID,
   FAQ_TAB: 'FAQ_TAB_' + CACHE_VERSION + '_' + APP_CONFIG.MASTER_SPREADSHEET_ID
 });
 
@@ -2886,11 +2897,20 @@ const ProjectModule = (() => {
           console.warn('[saveProject budget lines]', budgetErr);
           budgetNote = ' Its BUDGET tab lines were not added: ' + (budgetErr.message || String(budgetErr));
         }
+        // Same for the FOOTPRINT tab: the lines filled in the form, or one empty line.
+        let footprint = null;
+        try {
+          footprint = FootprintModule.addLinesForNewTopic(ss, effectiveUser, nextId, payload.footprintLines);
+        } catch (footprintErr) {
+          console.warn('[saveProject footprint lines]', footprintErr);
+          budgetNote += ' Its Footprint tab lines were not added: ' + (footprintErr.message || String(footprintErr));
+        }
         return {
           mode: 'CREATE',
           projectRow: freshRow,
           headerSig,
           budget,
+          footprint,
           message: 'Topic ' + nextId + ' created successfully.' + budgetNote
         };
       }
@@ -3119,12 +3139,18 @@ const ProjectModule = (() => {
 // BLOCK 8: API CONTROLLER & CACHE WARMER (google.script.run + Triggers)
 // ============================================================================
 // ============================================================================
-// BLOCK 7b: BUDGET TAB (BUDGET LINES OF EACH TOPIC)
+// BLOCK 7b: LINE TABS (BUDGET, Footprint): LINES OF EACH TOPIC
 // ============================================================================
-// The BUDGET tab holds one row per budget line: the topic ID, an amount per
-// year, then the funding fields. A topic can have any number of lines. Rows 2
-// to 4 carry the category, sub-category and column titles, as on the master tab.
-const BudgetModule = (() => {
+// A line tab holds one row per line of a topic: the topic ID ("Topic ID S&S"),
+// then its fields. A topic can have any number of lines. Rows 2 to 4 carry the
+// category, sub-category and column titles, as on the master tab.
+// BUDGET: an amount per year, the funding fields and the Type (line type).
+// Footprint: Region, Country, Entity, Site (dropdowns) and Deployment date.
+// makeLineTabModule_ builds the module of one tab: read, save, creation lines.
+function makeLineTabModule_(TAB) {
+  const CONF = TAB.conf;
+  const CACHE_KEY = TAB.cacheKey;
+  const TAB_LABEL = TAB.name + ' tab';
   const ID_RE = /^(topic|project)\s*id(\s*s&s)?$/i;
 
   function cleanLabel_(value) {
@@ -3136,17 +3162,17 @@ const BudgetModule = (() => {
     return /^(19|20)\d{2}$/.test(compact) ? Number(compact) : null;
   }
 
-  function isBudgetTitle_(title) {
+  function isTabTitle_(title) {
     const name = String(title || '').trim().toLowerCase();
     if (!name) return false;
-    return (APP_CONFIG.BUDGET_TAB.ALIASES || []).some(alias => String(alias).trim().toLowerCase() === name);
+    return (CONF.ALIASES || []).some(alias => String(alias).trim().toLowerCase() === name);
   }
 
   function findSheet_(ss) {
     const sheets = ss.getSheets();
     for (let i = 0; i < sheets.length; i++) {
       if (SysModule.isMainSheet(sheets[i])) continue;
-      if (isBudgetTitle_(sheets[i].getName())) return sheets[i];
+      if (isTabTitle_(sheets[i].getName())) return sheets[i];
     }
     return null;
   }
@@ -3189,7 +3215,7 @@ const BudgetModule = (() => {
         idx: c,
         colLetter: SchemaModule.colIndexToLetter(c),
         label,
-        catL1: curL1 || 'BUDGET',
+        catL1: curL1 || TAB.name,
         catL2: role === 'ID' ? '' : curL2,
         type,
         options,
@@ -3199,7 +3225,7 @@ const BudgetModule = (() => {
     }
     let typeCol = -1;
     for (let c = 0; c < columns.length && typeCol < 0; c++) {
-      if (!columns[c].role && APP_CONFIG.BUDGET_TAB.LINE_TYPE_HEADER_RE.test(columns[c].label)) typeCol = c;
+      if (!columns[c].role && CONF.LINE_TYPE_HEADER_RE && CONF.LINE_TYPE_HEADER_RE.test(columns[c].label)) typeCol = c;
     }
     if (typeCol >= 0) columns[typeCol].role = 'LINE_TYPE';
     return { columns, idCol, typeCol };
@@ -3228,10 +3254,23 @@ const BudgetModule = (() => {
     return lines;
   }
 
+  // A date column holds yyyy-mm-dd, whatever the cell's display format: the
+  // Sheets API gives dates as day serials.
+  function isoDates_(lines, columns) {
+    const dateCols = (columns || []).filter(col => col.type === 'date').map(col => col.idx);
+    if (dateCols.length) {
+      lines.forEach(line => dateCols.forEach(c => {
+        if (typeof line.v[c] === 'number' && line.v[c] > 0) line.v[c] = FastSheetReader.serialToIsoDate(line.v[c]);
+      }));
+    }
+    return lines;
+  }
+
   function packed_(sheetName, lastCol, top, dropdowns, grid, formulas) {
     const { columns, idCol, typeCol } = buildColumns_(
       lastCol, top, dropdowns && dropdowns.colOptions, dropdowns && dropdowns.validationTypes
     );
+    const lines = isoDates_(idCol >= 0 ? linesFromGrid_(grid, formulas, idCol, lastCol, APP_CONFIG.ROWS.DATA_START) : [], columns);
     return {
       available: true,
       sheetName,
@@ -3239,7 +3278,7 @@ const BudgetModule = (() => {
       columns,
       idCol,
       typeCol,
-      lines: idCol >= 0 ? linesFromGrid_(grid, formulas, idCol, lastCol, APP_CONFIG.ROWS.DATA_START) : [],
+      lines,
       _cachedAt: Date.now()
     };
   }
@@ -3251,7 +3290,7 @@ const BudgetModule = (() => {
       const ssId = APP_CONFIG.MASTER_SPREADSHEET_ID;
       const meta = Sheets.Spreadsheets.get(ssId, { fields: 'sheets(properties(sheetId,title))' });
       const found = ((meta && meta.sheets) || []).find(s =>
-        s.properties && s.properties.sheetId !== APP_CONFIG.MAIN_SHEET_GID && isBudgetTitle_(s.properties.title)
+        s.properties && s.properties.sheetId !== APP_CONFIG.MAIN_SHEET_GID && isTabTitle_(s.properties.title)
       );
       if (!found) return { available: false };
       const title = found.properties.title;
@@ -3263,7 +3302,7 @@ const BudgetModule = (() => {
       const top = (headerBatch.valueRanges && headerBatch.valueRanges[0] && headerBatch.valueRanges[0].values) || [];
       const all = Sheets.Spreadsheets.Values.get(ssId, quoted, {
         valueRenderOption: 'UNFORMATTED_VALUE',
-        dateTimeRenderOption: 'FORMATTED_STRING'
+        dateTimeRenderOption: 'SERIAL_NUMBER'
       });
       const formulaRes = Sheets.Spreadsheets.Values.get(ssId, quoted, { valueRenderOption: 'FORMULA' });
       const grid = ((all && all.values) || []).slice(APP_CONFIG.ROWS.DATA_START - 1);
@@ -3275,11 +3314,11 @@ const BudgetModule = (() => {
       try {
         dropdowns = FastSheetReader.readDropdownRules(ssId, quoted, lastCol);
       } catch (dropErr) {
-        console.warn('[BudgetModule dropdowns]', dropErr);
+        console.warn('[' + TAB.name + ' dropdowns]', dropErr);
       }
       return packed_(title, lastCol, top, dropdowns, grid, formulas);
     } catch (err) {
-      console.warn('[BudgetModule.readFast_ fallback]', err);
+      console.warn('[' + TAB.name + ' readFast_ fallback]', err);
       return null;
     }
   }
@@ -3289,7 +3328,7 @@ const BudgetModule = (() => {
     const validationTypes = new Array(lastCol).fill('');
     const lastRow = sheet.getLastRow();
     if (lastRow < APP_CONFIG.ROWS.DATA_START) return { colOptions, validationTypes };
-    const scan = Math.min(APP_CONFIG.BUDGET_TAB.SCAN_ROWS, lastRow - APP_CONFIG.ROWS.DATA_START + 1);
+    const scan = Math.min((CONF.SCAN_ROWS || 8), lastRow - APP_CONFIG.ROWS.DATA_START + 1);
     const rules = sheet.getRange(APP_CONFIG.ROWS.DATA_START, 1, scan, lastCol).getDataValidations();
     for (let r = 0; r < rules.length; r++) {
       for (let c = 0; c < lastCol; c++) {
@@ -3338,16 +3377,16 @@ const BudgetModule = (() => {
   function read(opts) {
     const force = Boolean(opts && opts.force);
     if (!force) {
-      const cached = CacheHelper.getJson(CACHE_KEYS.BUDGET_TAB);
+      const cached = CacheHelper.getJson(CACHE_KEY);
       if (cached && (cached.available === false || Array.isArray(cached.lines))) return { ...cached, _fromCache: true };
     }
     const data = readFast_() || readSlow_(opts && opts.ss);
-    CacheHelper.putJson(CACHE_KEYS.BUDGET_TAB, data, APP_CONFIG.LIVE_CACHE_TTL_SECONDS);
+    CacheHelper.putJson(CACHE_KEY, data, APP_CONFIG.LIVE_CACHE_TTL_SECONDS);
     return data;
   }
 
   function cachedIfAny() {
-    const cached = CacheHelper.getJson(CACHE_KEYS.BUDGET_TAB);
+    const cached = CacheHelper.getJson(CACHE_KEY);
     return cached && (cached.available === false || Array.isArray(cached.lines)) ? cached : null;
   }
 
@@ -3380,7 +3419,7 @@ const BudgetModule = (() => {
   }
 
   // The topic's lines as they are in the sheet now (read from the ID column).
-  function readTopicLines_(sheet, lastCol, idCol, projectId) {
+  function readTopicLines_(sheet, lastCol, idCol, projectId, columns) {
     const lastRow = sheet.getLastRow();
     if (lastRow < APP_CONFIG.ROWS.DATA_START) return [];
     const count = lastRow - APP_CONFIG.ROWS.DATA_START + 1;
@@ -3396,15 +3435,15 @@ const BudgetModule = (() => {
     const values = block.getValues();
     const formulas = block.getFormulas();
     const keep = rows.map(row => row - first);
-    return linesFromGrid_(
+    return isoDates_(linesFromGrid_(
       keep.map(i => values[i]), keep.map(i => formulas[i]), idCol, lastCol, 0
-    ).map((line, i) => ({ ...line, _row: rows[i] }));
+    ).map((line, i) => ({ ...line, _row: rows[i] })), columns);
   }
 
   function patchCache_(projectId, freshLines, headerSig) {
     const cached = cachedIfAny();
     if (!cached || !cached.available || cached.headerSig !== headerSig) {
-      CacheHelper.remove(CACHE_KEYS.BUDGET_TAB);
+      CacheHelper.remove(CACHE_KEY);
       return;
     }
     const want = String(projectId).trim().toUpperCase();
@@ -3415,7 +3454,7 @@ const BudgetModule = (() => {
       .concat(freshLines)
       .sort((a, b) => a._row - b._row);
     cached._cachedAt = Date.now();
-    CacheHelper.putJson(CACHE_KEYS.BUDGET_TAB, cached, APP_CONFIG.LIVE_CACHE_TTL_SECONDS);
+    CacheHelper.putJson(CACHE_KEY, cached, APP_CONFIG.LIVE_CACHE_TTL_SECONDS);
   }
 
   // Writes one topic's lines. The caller holds the script lock.
@@ -3436,27 +3475,27 @@ const BudgetModule = (() => {
     });
     const lost = Object.keys(before).filter(t => !after[t]);
     if (lost.length) {
-      throw new Error('Each ' + typeLabel + ' keeps its BUDGET line: ' + projectId + ' would have no line left for "' + lost.join('", "') + '". Add a line with another ' + typeLabel + ' instead. Nothing was saved.');
+      throw new Error('Each ' + typeLabel + ' keeps its ' + TAB.name + ' line: ' + projectId + ' would have no line left for "' + lost.join('", "') + '". Add a line with another ' + typeLabel + ' instead. Nothing was saved.');
     }
   }
 
   // createTopic: the topic is new, so every type choice it lacks gets a line.
   function writeLinesLocked_(ss, effectiveUser, projectId, lines, expectedSig, createTopic) {
     const sheet = findSheet_(ss);
-    if (!sheet) throw new Error('The BUDGET tab was not found in the spreadsheet.');
+    if (!sheet) throw new Error('The ' + TAB_LABEL + ' was not found in the spreadsheet.');
     const lastCol = sheet.getLastColumn();
     const top = sheet.getRange(1, 1, APP_CONFIG.ROWS.HEADERS, lastCol).getDisplayValues();
     const sig = headerSig_(lastCol, top);
     if (expectedSig && expectedSig !== sig) {
-      CacheHelper.remove(CACHE_KEYS.BUDGET_TAB);
-      throw new Error('BUDGET tab columns were modified since you opened the app. Nothing was saved — click Refresh and try again.');
+      CacheHelper.remove(CACHE_KEY);
+      throw new Error(TAB_LABEL + ' columns were modified since you opened the app. Nothing was saved — click Refresh and try again.');
     }
     const { columns, idCol, typeCol } = buildColumns_(
       lastCol, top,
       createTopic ? readValidations_(sheet, lastCol).colOptions : null,
       null
     );
-    if (idCol < 0) throw new Error('BUDGET tab structure error: no "Topic ID S&S" column on row 4.');
+    if (idCol < 0) throw new Error(TAB_LABEL + ' structure error: no "Topic ID S&S" column on row 4.');
     const categoryAccess = CategoryAccess.readMap();
     const want = String(projectId).trim().toUpperCase();
 
@@ -3525,7 +3564,7 @@ const BudgetModule = (() => {
     if (removals.length) {
       // Only an added line goes: the topic keeps the first line of each Type
       // (or its first line when the tab has no Type column).
-      const current = readTopicLines_(sheet, lastCol, idCol, projectId);
+      const current = readTopicLines_(sheet, lastCol, idCol, projectId, columns);
       const kept = {};
       const seen = {};
       current.forEach((line, i) => {
@@ -3549,8 +3588,8 @@ const BudgetModule = (() => {
       });
     }
     if (conflicts.length) {
-      CacheHelper.remove(CACHE_KEYS.BUDGET_TAB);
-      throw new Error('Conflict detected on the BUDGET tab — ' + conflicts.join(', ') + '. Nothing was overwritten; click Refresh and re-apply your change.');
+      CacheHelper.remove(CACHE_KEY);
+      throw new Error('Conflict detected on the ' + TAB_LABEL + ' — ' + conflicts.join(', ') + '. Nothing was overwritten; click Refresh and re-apply your change.');
     }
 
     additions.forEach(line => {
@@ -3621,9 +3660,9 @@ const BudgetModule = (() => {
     removals.map(line => Number(line.row)).sort((a, b) => b - a).forEach(row => sheet.deleteRow(row));
 
     if (pending.length || additions.length || removals.length) SpreadsheetApp.flush();
-    const fresh = readTopicLines_(sheet, lastCol, idCol, projectId);
+    const fresh = readTopicLines_(sheet, lastCol, idCol, projectId, columns);
     // A deleted row moves every line below it up: the whole cached tab is stale.
-    if (removals.length) CacheHelper.remove(CACHE_KEYS.BUDGET_TAB);
+    if (removals.length) CacheHelper.remove(CACHE_KEY);
     else if (pending.length || additions.length) patchCache_(projectId, fresh, sig);
     return {
       projectId,
@@ -3664,8 +3703,11 @@ const BudgetModule = (() => {
     }
   }
 
-  return { read, cachedIfAny, saveLines, addLinesForNewTopic };
-})();
+  return { read, cachedIfAny, saveLines, addLinesForNewTopic, invalidate: () => CacheHelper.remove(CACHE_KEY), isTabTitle: isTabTitle_ };
+}
+
+const BudgetModule = makeLineTabModule_({ name: 'BUDGET', conf: APP_CONFIG.BUDGET_TAB, cacheKey: CACHE_KEYS.BUDGET_TAB });
+const FootprintModule = makeLineTabModule_({ name: 'Footprint', conf: APP_CONFIG.FOOTPRINT_TAB, cacheKey: CACHE_KEYS.FOOTPRINT_TAB });
 
 function apiGetBudgetLines(opts) {
   try {
@@ -3683,6 +3725,26 @@ function apiSaveBudgetLines(payload) {
     return { ok: true, data: BudgetModule.saveLines(auth.effectiveUser, payload) };
   } catch (err) {
     console.error('[apiSaveBudgetLines]', err);
+    return { ok: false, error: err.message || String(err) };
+  }
+}
+
+function apiGetFootprintLines(opts) {
+  try {
+    return { ok: true, data: FootprintModule.read({ force: Boolean(opts && opts.force) }) };
+  } catch (err) {
+    console.error('[apiGetFootprintLines]', err);
+    return { ok: false, error: err.message || String(err) };
+  }
+}
+
+function apiSaveFootprintLines(payload) {
+  try {
+    const ss = SysModule.ensureInitialized(false);
+    const auth = AuthModule.getAuthContext(ss, AuthModule.readUsersFromSheet(ss));
+    return { ok: true, data: FootprintModule.saveLines(auth.effectiveUser, payload) };
+  } catch (err) {
+    console.error('[apiSaveFootprintLines]', err);
     return { ok: false, error: err.message || String(err) };
   }
 }
@@ -4561,6 +4623,9 @@ function onEdit(e) {
     FaqModule.invalidate();
     return;
   }
+  // A hand edit in a line tab: the next read takes the sheet, not the cache.
+  if (BudgetModule.isTabTitle(sName)) { BudgetModule.invalidate(); return; }
+  if (FootprintModule.isTabTitle(sName)) { FootprintModule.invalidate(); return; }
   if (sName === APP_CONFIG.SYS_SHEETS.CATEGORY_ACCESS) {
     CacheHelper.removeSmall(CACHE_KEYS.CATEGORY_ACCESS);
     return;

@@ -44,6 +44,8 @@ Les totaux de la ligne 1 sont ceux des topics fictifs. Un export CSV ne contient
 
 `test/fixtures/airbus-budget-tab.csv` reprend de la même façon l’onglet `BUDGET` du classeur : 13 colonnes (`Topic ID S&S`, budget 2026 à 2032, `Forum`, `Funding Level 1`, `Funding Level 2`, `WBS elements`, `Type`), les quatre lignes d’en-tête telles quelles, puis des lignes **fictives**, une par ligne de financement (un topic peut en avoir plusieurs). L’appli ne doit pas le prendre pour l’onglet maître, et le gel d’un jalon le recopie tel quel. Les fusions et les listes de cet onglet sont supposées, comme pour l’onglet maître.
 
+`test/fixtures/airbus-footprint-tab.csv` reprend l’onglet `Footprint` : ligne 1 vide, « FOOTPRINT » en ligne 2, ligne 3 vide, titres `Topic ID S&S`, `Region`, `Country`, `Entity`, `Site`, `Deployment date` en ligne 4, puis des lignes **fictives** (un topic peut avoir plusieurs sites). `Region`, `Country`, `Entity` et `Site` sont des listes déroulantes ; leurs choix dans la copie de test sont inventés.
+
 `test/fixtures/airbus-faq-tab.csv` reprend l’onglet `FAQ` : ligne 1 vide, « FAQ » en lignes 2 et 3, titres `user`, `Timestamp`, `Question`, `Answer` en ligne 4, puis trois questions **fictives**.
 
 ## Onglet BUDGET dans l’appli
@@ -60,6 +62,15 @@ Le type de ligne est la colonne titrée `Type` (ou `Budget type`, `Line type`), 
 
 Les écritures suivent les mêmes règles que l’onglet maître : verrou, contrôle des en-têtes, garde de conflit (valeur d’origine envoyée avec chaque cellule), périmètre 3Digit du topic et droits par catégorie (`BUDGET` dans « Category access »).
 
+## Onglet Footprint dans l’appli
+
+L’onglet `Footprint` (trouvé par son nom, quelle que soit la casse) dit où un topic est déployé : une ligne par site, rattachée au topic par `Topic ID S&S`. Il remplace les colonnes `Region`, `Country`, `Entity` et `Site` de l’onglet principal. En attendant qu’elles soient supprimées à la main du Sheet, ces quatre informations se saisissent aux deux endroits ; l’appli n’a besoin d’aucun changement le jour où les colonnes disparaissent de l’onglet principal.
+
+- **Vue détaillée d’un topic** (création et modification) : une catégorie « Footprint tab », après « BUDGET tab », fonctionne comme elle : `Region`, `Country`, `Entity`, `Site` en listes (les choix de l’onglet), `Deployment date` en date. « + Add footprint line » ajoute un site, écrit à la fin de l’onglet avec les listes de la dernière ligne. Une ligne ajoutée se supprime avec ✕ ; la première ligne du topic reste. Pas de colonne Type : rien n’est imposé.
+- **Création d’un topic** : la fiche propose une ligne vide ; à l’enregistrement, les lignes sont écrites avec le nouvel ID. Sans rien remplir, le topic reçoit une ligne avec son seul ID.
+- Mêmes règles d’écriture que l’onglet BUDGET : verrou, contrôle des en-têtes, garde de conflit, périmètre 3Digit du topic. « Category access » ne liste que les catégories de l’onglet principal, donc pas `FOOTPRINT` : l’onglet est modifiable par quiconque peut modifier le topic. L’onglet est lu en arrière-plan peu après le démarrage (« Loading the Footprint tab » en bas à droite) ; une modification à la main dans l’onglet vide son cache.
+- Côté serveur, BUDGET et Footprint partagent le même code (`makeLineTabModule_` dans `Code.gs`) ; `apiGetFootprintLines` / `apiSaveFootprintLines` sont les appels de l’onglet.
+
 ## FAQ
 
 Le bouton « ? FAQ » de la barre du haut ouvre la FAQ, reliée à l’onglet `FAQ` du classeur maître (trouvé par son nom ; colonnes trouvées par leur titre en ligne 4).
@@ -73,7 +84,7 @@ Le bouton « ? FAQ » de la barre du haut ouvre la FAQ, reliée à l’onglet `F
 La page est dessinée à 90 % (`zoom: 0.9` dans `Styles.html`, réglable par `--page-zoom`), ce qui donne la vue de Chrome dézoomé à 90 %. En mode « Edit table », les cases des lignes de topics ont le style du petit tableau BUDGET : du texte simple, modifiable sur place, sans cadre ni flèche de liste ; chaque case modifiable (lignes de topics et petit tableau BUDGET) a un fin cadre gris, dessiné à l’intérieur de la case pour ne pas changer la taille du tableau ; elle passe en bleu clair au survol et en jaune clair une fois modifiée. Les cases verrouillées (Type, formules) n’ont pas de cadre.
 
 - Ouverture : 10 topics s’affichent tout de suite, puis le reste arrive par paquets de 1 000 lignes. Pendant ce chargement l’appli est en **lecture seule** (bandeau orange « View only for now », « + Add Topic » grisé). Les paquets sont gardés en cache, si bien que l’ouverture suivante sert tout en un appel.
-- En arrière-plan, hors de la file d’enregistrement : l’onglet BUDGET, puis les onglets de jalons déverrouillés (ouverts ensuite sans attente).
+- En arrière-plan, hors de la file d’enregistrement : l’onglet BUDGET, l’onglet Footprint, puis les onglets de jalons déverrouillés (ouverts ensuite sans attente).
 - Les listes déroulantes alimentées par une plage sont lues en un seul appel `batchGet`.
 - Les enregistrements sont optimistes : l’écran change tout de suite, l’écriture part dans une file, et l’écran revient en arrière si le Sheet refuse.
 - **Un seul témoin, en bas à droite** : chaque chargement ou enregistrement en cours a sa ligne dans le panneau du coin bas droit (« Loading the portfolio… », « Loading topics (1000 of ~3000)… », « Loading the BUDGET tab… », « Saving the topic… », « Sending the question… », « Creating the OP snapshot in Drive… »…). Quand il se termine, la ligne affiche « ✓ … Done » (ou « ✕ … Failed ») puis disparaît. Aucun autre témoin dans la page : plus d’écran de démarrage, de voile plein écran, de spinner dans les bandeaux, de « Saving… » dans la barre d’outils ou dans la FAQ. Les montants pas encore lus restent vides (jamais 0). Chaque appel au serveur passe par `callServer`, qui ajoute sa ligne (table `ACTIVITY_LABELS` dans `Index.html`) ; le chargement des topics par paquets a une seule ligne pour toute la boucle. Rien ne bloque la page pendant un appel : le gel d’un jalon masque seulement les boutons de sa carte, et les « Demo Settings » se ferment tout de suite.
@@ -91,7 +102,7 @@ Le test charge le vrai `Code.gs` dans un substitut des services Apps Script (Spr
 
 Une troisième série ouvre le classeur construit sur la structure Airbus : 139 colonnes, rôles trouvés par leur titre, 9 catégories, 56 colonnes budget de 2026 à 2032, listes, formules, mise à jour par un éditeur ESA, conflit, création d’un topic et gel d’un jalon. Quatre vérifications portent sur la structure de l’onglet `BUDGET`.
 
-Une dernière série couvre 2 105 topics chargés par 10 puis par 1 000, et l’onglet `BUDGET` : lecture avec sous-catégories et listes, enregistrement et ajout de lignes, refus (valeur périmée, ligne d’un autre topic, colonnes changées, 3Digit hors périmètre, catégorie en lecture seule), recopie des formules, une ligne par Type à la création, refus d’un changement qui laisserait un Type sans ligne.
+Une dernière série couvre 2 105 topics chargés par 10 puis par 1 000, et l’onglet `BUDGET` : lecture avec sous-catégories et listes, enregistrement et ajout de lignes, refus (valeur périmée, ligne d’un autre topic, colonnes changées, 3Digit hors périmètre, catégorie en lecture seule), recopie des formules, une ligne par Type à la création, refus d’un changement qui laisserait un Type sans ligne. Deux vérifications couvrent l’onglet `Footprint` : structure, listes et dates, puis modification, ajout, suppression de lignes et création d’un topic.
 
 Cela couvre l’ouverture, le cache, les droits ADMIN / EDITOR / VIEWER, le mode démo, la création et la mise à jour chirurgicale, le rejet d’un conflit, la conservation des formules, la numérotation `ES-XXXX`, le gel et le verrouillage d’un jalon, la recherche d’annuaire, la création automatique des feuilles système, la résolution de l’onglet par gid, et le refus d’une création sans Topic type.
 

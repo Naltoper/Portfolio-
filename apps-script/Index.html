@@ -433,6 +433,7 @@
       tabPrefetch: {},
       prefetchTimer: 0,
       budget: { status: 'idle', data: null, byId: new Map(), error: '', seq: 0, writeGen: 0, fresh: false, promise: null },
+      footprint: { status: 'idle', data: null, byId: new Map(), error: '', seq: 0, writeGen: 0, fresh: false, promise: null },
       budgetOpen: new Set(),
       budgetPending: {},
       user: null,
@@ -493,8 +494,8 @@
       const content = document.getElementById('pmContent');
       if (content && !content.dataset.budgetBound) {
         content.dataset.budgetBound = '1';
-        content.addEventListener('input', onModalBudgetInput);
-        content.addEventListener('change', onModalBudgetInput);
+        content.addEventListener('input', onModalLineInput);
+        content.addEventListener('change', onModalLineInput);
       }
     })();
     (function bindLiveGridEdit() {
@@ -550,6 +551,8 @@
       apiSaveProject: p => ['topic', p && p.mode === 'CREATE' ? 'Creating the topic' : 'Saving the topic'],
       apiGetBudgetLines: () => ['budget', 'Loading the BUDGET tab'],
       apiSaveBudgetLines: () => ['budgetSave', 'Saving the BUDGET lines'],
+      apiGetFootprintLines: () => ['footprint', 'Loading the Footprint tab'],
+      apiSaveFootprintLines: () => ['footprintSave', 'Saving the Footprint lines'],
       apiSetCategoryAccess: () => ['categories', 'Saving category access'],
       apiAdminMilestoneAction: p => {
         const id = p && p.milestoneId, label = milestoneLabelOf(id);
@@ -660,6 +663,7 @@
         activateTabPayload(boot.initialTab, true);
         document.getElementById('bootLoader').style.display = 'none';
         loadBudget(false);
+        setTimeout(() => loadLineTab('footprint', false), 600);
         setTimeout(() => loadFaq(false).catch(() => {}), 1500);
 
         if (STATE.rowsLoading) loadRemainingRows();
@@ -1154,6 +1158,7 @@
     async function runBackgroundPrefetch() {
       STATE.prefetchTimer = 0;
       refreshBudgetIfStale();
+      refreshLineTabIfStale('footprint');
       const list = (STATE.milestones || []).filter(m => !m.isLive && m.status === 'UNLOCKED' && m.fileId);
       for (let i = 0; i < list.length; i++) {
         const id = list[i].id;
@@ -3580,7 +3585,9 @@
       }
 
       initModalBudget();
-      if (STATE.modal.selectedCatId === BUDGET_SEC_ID && !STATE.modal.budget) STATE.modal.selectedCatId = 'ALL';
+      LINE_TAB_KINDS.forEach(kind => {
+        if (STATE.modal.selectedCatId === LINE_TABS[kind].secId && !STATE.modal[kind]) STATE.modal.selectedCatId = 'ALL';
+      });
       const activeCatId = STATE.modal.selectedCatId || 'ALL';
       const idBadge = document.getElementById('pmIdBadge');
       const titleEl = document.getElementById('pmTitle');
@@ -3870,7 +3877,7 @@
           sec.style.display = 'none';
           return;
         }
-        if (sec.hasAttribute('data-budget-sec')) {
+        if (sec.hasAttribute('data-lt-sec')) {
           const hay = sec.getAttribute('data-field-search') || '';
           sec.style.display = (!q || hay.indexOf(q) !== -1) ? 'block' : 'none';
           return;
@@ -3904,6 +3911,7 @@
       STATE.modal.isDirty = false;
       STATE.modal.dirtyKeys = new Set();
       STATE.modal.budget = null;
+      STATE.modal.footprint = null;
       document.getElementById('projectOverlay').classList.remove('is-open');
     }
 
@@ -3929,9 +3937,12 @@
         showToast('Choose the "' + data.columns[data.typeCol].label + '" of each new BUDGET line.', 'error');
         return;
       }
-      const budgetLines = collectModalBudgetLines();
+      const budgetLines = collectModalLines('budget');
       const budgetSig = STATE.modal.budget ? STATE.modal.budget.headerSig : '';
       const hasBudgetWrite = mode !== 'CREATE' && Boolean(budgetLines && budgetLines.length) && budgetReady();
+      const footprintLines = collectModalLines('footprint');
+      const footprintSig = STATE.modal.footprint ? STATE.modal.footprint.headerSig : '';
+      const hasFootprintWrite = mode !== 'CREATE' && Boolean(footprintLines && footprintLines.length) && lineTabReady('footprint');
 
       if (mode === 'CREATE') {
         for (let i = 0; i < schema.length; i++) {
@@ -3980,7 +3991,7 @@
         }
       } else {
         // UPDATE mode: transmit strictly the fields touched by the user + their baseline values
-        if ((!STATE.modal.dirtyKeys || STATE.modal.dirtyKeys.size === 0) && !hasBudgetWrite) {
+        if ((!STATE.modal.dirtyKeys || STATE.modal.dirtyKeys.size === 0) && !hasBudgetWrite && !hasFootprintWrite) {
           closeProjectOverlay(true);
           showToast('No changes modified.', 'info');
           return;
@@ -4029,7 +4040,8 @@
         const job = {
           rowId: localRow._id,
           baseValuesByKey: mode === 'UPDATE' ? baseValuesByKey : null,
-          budgetLines: mode === 'CREATE' && budgetLines && budgetLines.length ? budgetLines : null
+          budgetLines: mode === 'CREATE' && budgetLines && budgetLines.length ? budgetLines : null,
+          footprintLines: mode === 'CREATE' && footprintLines && footprintLines.length ? footprintLines : null
         };
         if (!STATE.sheetJobs) STATE.sheetJobs = [];
         STATE.sheetJobs.push(job);
@@ -4038,6 +4050,10 @@
       if (hasBudgetWrite) {
         const before = applyOptimisticBudget(topicId, budgetLines);
         enqueueSheetWrite(() => persistBudgetWrite(topicId, budgetLines, budgetSig, before));
+      }
+      if (hasFootprintWrite) {
+        const beforeFootprint = applyOptimisticLines('footprint', topicId, footprintLines);
+        enqueueSheetWrite(() => persistLineWrite('footprint', topicId, footprintLines, footprintSig, beforeFootprint));
       }
     }
 
@@ -4075,11 +4091,13 @@
           expectedHeaderSig: headerSig,
           valuesByKey,
           baseValuesByKey: mode === 'UPDATE' ? baseValuesByKey : null,
-          budgetLines: job && job.budgetLines ? job.budgetLines : undefined
+          budgetLines: job && job.budgetLines ? job.budgetLines : undefined,
+          footprintLines: job && job.footprintLines ? job.footprintLines : undefined
         });
         const savedRow = res.projectRow;
         if (res.budget && Array.isArray(res.budget.lines)) setBudgetLinesFor(savedRow._id, res.budget.lines, res.budget.headerSig);
-        if (mode === 'CREATE' && res.message && res.message.indexOf('BUDGET tab lines were not added') !== -1) showToast(res.message, 'error', 9000);
+        if (res.footprint && Array.isArray(res.footprint.lines)) setLineTabLinesFor('footprint', savedRow._id, res.footprint.lines, res.footprint.headerSig);
+        if (mode === 'CREATE' && res.message && res.message.indexOf('tab lines were not added') !== -1) showToast(res.message, 'error', 9000);
         if (res.headerSig) payload.headerSig = res.headerSig;
         const idx = payload.rows.indexOf(localRow);
         if (idx !== -1) payload.rows[idx] = savedRow;
@@ -4134,90 +4152,127 @@
       return String(id == null ? '' : id).trim().toUpperCase();
     }
 
+    const FOOTPRINT_SEC_ID = '__FOOTPRINT_TAB__';
+    // The tabs with lines per topic, each a category of the topic view.
+    const LINE_TABS = {
+      budget: { kind: 'budget', secId: BUDGET_SEC_ID, name: 'BUDGET', ids: 'Budget', getApi: 'apiGetBudgetLines', saveApi: 'apiSaveBudgetLines', addLabel: '+ Add budget line' },
+      footprint: { kind: 'footprint', secId: FOOTPRINT_SEC_ID, name: 'Footprint', ids: 'Footprint', getApi: 'apiGetFootprintLines', saveApi: 'apiSaveFootprintLines', addLabel: '+ Add footprint line' }
+    };
+    const LINE_TAB_KINDS = ['budget', 'footprint'];
+
+    function lineTabReady(kind) {
+      const st = STATE[kind];
+      return st.status === 'ready' && Boolean(st.data && st.data.available);
+    }
+
     function budgetReady() {
-      return STATE.budget.status === 'ready' && Boolean(STATE.budget.data && STATE.budget.data.available);
+      return lineTabReady('budget');
+    }
+
+    function lineTabLinesFor(kind, id) {
+      return (STATE[kind].byId && STATE[kind].byId.get(budgetKey(id))) || [];
     }
 
     function budgetLinesFor(id) {
-      return (STATE.budget.byId && STATE.budget.byId.get(budgetKey(id))) || [];
+      return lineTabLinesFor('budget', id);
     }
 
     function budgetLineOrder(a, b) {
       return (a._row || 1e9) - (b._row || 1e9);
     }
 
-    function indexBudget(data) {
+    function indexLineTab(kind, data) {
       const byId = new Map();
       ((data && data.lines) || []).forEach(line => {
         const key = budgetKey(line.id);
         if (!byId.has(key)) byId.set(key, []);
         byId.get(key).push(line);
       });
-      STATE.budget.byId = byId;
+      STATE[kind].byId = byId;
     }
 
     // One read for the whole tab, outside the save queue. A cached answer is
     // shown at once and re-read from the sheet once the topics are loaded.
-    function loadBudget(force) {
-      if (STATE.budget.promise && !force) return STATE.budget.promise;
-      const seq = ++STATE.budget.seq;
-      const gen = STATE.budget.writeGen;
-      if (!STATE.budget.data) STATE.budget.status = 'loading';
-      const run = callServer('apiGetBudgetLines', { force: Boolean(force) }).then(data => {
-        if (seq !== STATE.budget.seq) return;
-        if (STATE.budget.data && gen !== STATE.budget.writeGen) {
+    function loadLineTab(kind, force) {
+      const st = STATE[kind];
+      if (st.promise && !force) return st.promise;
+      const seq = ++st.seq;
+      const gen = st.writeGen;
+      if (!st.data) st.status = 'loading';
+      const run = callServer(LINE_TABS[kind].getApi, { force: Boolean(force) }).then(data => {
+        if (seq !== st.seq) return;
+        if (st.data && gen !== st.writeGen) {
           // A save landed while this read was running: keep the saved lines.
-          STATE.budget.fresh = false;
+          st.fresh = false;
           return;
         }
-        STATE.budget.data = data || { available: false };
-        STATE.budget.status = data && data.available ? 'ready' : 'unavailable';
-        STATE.budget.error = '';
-        STATE.budget.fresh = !(data && data._fromCache);
-        indexBudget(STATE.budget.data);
-        onBudgetChanged(null);
+        st.data = data || { available: false };
+        st.status = data && data.available ? 'ready' : 'unavailable';
+        st.error = '';
+        st.fresh = !(data && data._fromCache);
+        indexLineTab(kind, st.data);
+        onLineTabChanged(kind, null);
       }, err => {
-        if (seq !== STATE.budget.seq) return;
-        STATE.budget.error = err.message || String(err);
-        if (!STATE.budget.data) STATE.budget.status = 'error';
-        onBudgetChanged(null);
+        if (seq !== st.seq) return;
+        st.error = err.message || String(err);
+        if (!st.data) st.status = 'error';
+        onLineTabChanged(kind, null);
       }).finally(() => {
-        if (STATE.budget.promise === run) STATE.budget.promise = null;
+        if (st.promise === run) st.promise = null;
       });
-      STATE.budget.promise = run;
+      st.promise = run;
       return run;
     }
 
-    function refreshBudgetIfStale() {
-      if (STATE.budget.status === 'idle') { loadBudget(false); return; }
-      if (STATE.budget.data && !STATE.budget.fresh && !STATE.budget.promise && !STATE.sheetWrites) loadBudget(true);
+    function loadBudget(force) {
+      return loadLineTab('budget', force);
     }
 
-    function setBudgetLinesFor(projectId, lines, headerSig) {
-      STATE.budget.writeGen += 1;
-      const data = STATE.budget.data;
+    function refreshLineTabIfStale(kind) {
+      const st = STATE[kind];
+      if (st.status === 'idle') { loadLineTab(kind, false); return; }
+      if (st.data && !st.fresh && !st.promise && !STATE.sheetWrites) loadLineTab(kind, true);
+    }
+
+    function refreshBudgetIfStale() {
+      refreshLineTabIfStale('budget');
+    }
+
+    function setLineTabLinesFor(kind, projectId, lines, headerSig) {
+      const st = STATE[kind];
+      st.writeGen += 1;
+      const data = st.data;
       if (!data || !data.available) return;
       const key = budgetKey(projectId);
       const mine = (lines || []).slice().sort(budgetLineOrder);
       data.lines = (data.lines || []).filter(line => budgetKey(line.id) !== key).concat(mine);
       data.lines.sort(budgetLineOrder);
       if (headerSig) data.headerSig = headerSig;
-      if (mine.length) STATE.budget.byId.set(key, mine);
-      else STATE.budget.byId.delete(key);
-      onBudgetChanged(projectId);
+      if (mine.length) st.byId.set(key, mine);
+      else st.byId.delete(key);
+      onLineTabChanged(kind, projectId);
     }
 
-    function onBudgetChanged(projectId) {
-      const table = document.getElementById('projectsTable');
-      if (table) table.classList.toggle('no-budget', STATE.budget.status === 'unavailable');
-      refreshBudgetSubrows(projectId);
-      refreshBudgetAmounts(projectId);
+    function setBudgetLinesFor(projectId, lines, headerSig) {
+      setLineTabLinesFor('budget', projectId, lines, headerSig);
+    }
+
+    // BUDGET also feeds the table (fold-outs and year amounts); both tabs feed
+    // the open topic view, unless it has unsaved changes there.
+    function onLineTabChanged(kind, projectId) {
+      if (kind === 'budget') {
+        const table = document.getElementById('projectsTable');
+        if (table) table.classList.toggle('no-budget', STATE.budget.status === 'unavailable');
+        refreshBudgetSubrows(projectId);
+        refreshBudgetAmounts(projectId);
+      }
       const m = STATE.modal;
-      if (!m.isOpen || !m.budget || m.budget.dirty) return;
+      const mb = m[kind];
+      if (!m.isOpen || !mb || mb.dirty) return;
       const topicId = m.projectRow ? m.projectRow._id : '';
-      if (!m.budget.pending && projectId != null && budgetKey(projectId) !== budgetKey(topicId)) return;
-      initModalBudget();
-      renderModalBudget();
+      if (!mb.pending && projectId != null && budgetKey(projectId) !== budgetKey(topicId)) return;
+      initModalLineTab(kind);
+      renderModalLineTab(kind);
     }
 
     // ---- shared table markup ------------------------------------------------
@@ -4283,20 +4338,24 @@
     }
 
     // An added line can be deleted; the first line of each Type (or the topic's
-    // first line when the tab has no Type column) is the default one and stays.
+    // first line when the tab has no Type column, as in Footprint) is the
+    // default one and stays, also on a topic being created.
     function budgetLineDeletable(data, line, li, lines) {
       if (line.locked || line.fixedType) return false;
-      if (data.typeCol < 0 && lines.findIndex(l => !l.isNew) === li) return false;
+      const firstSaved = lines.findIndex(l => !l.isNew);
+      if (data.typeCol < 0 && (firstSaved === -1 ? 0 : firstSaved) === li) return false;
       return Boolean(line.isNew || line.row);
     }
 
-    function budgetRowsHtml(data, lines, editable, showRow, inlineKey, withActions) {
+    function budgetRowsHtml(data, lines, editable, showRow, inlineKey, withActions, kind) {
       const cols = budgetViewColumns(data);
+      const tabName = data.sheetName || 'BUDGET';
+      const removeCall = 'removeModalLine(\'' + (kind || 'budget') + '\', ';
       return lines.map((line, li) => {
         const remove = editable && budgetLineDeletable(data, line, li, lines)
           ? (line.removed
-            ? '<button type="button" class="budget-remove is-undo" title="Keep this line" onclick="removeModalBudgetLine(' + li + ')">↺</button>'
-            : '<button type="button" class="budget-remove" title="' + (line.isNew ? 'Remove this new line' : 'Delete this line from the BUDGET tab (on Save)') + '" onclick="removeModalBudgetLine(' + li + ')">✕</button>')
+            ? '<button type="button" class="budget-remove is-undo" title="Keep this line" onclick="' + removeCall + li + ')">↺</button>'
+            : '<button type="button" class="budget-remove" title="' + escAttr(line.isNew ? 'Remove this new line' : 'Delete this line from the ' + tabName + ' tab (on Save)') + '" onclick="' + removeCall + li + ')">✕</button>')
           : '';
         const cells = cols.map(col => {
           const val = budgetCellValue(line, col.idx);
@@ -4313,7 +4372,7 @@
         }).join('');
         const actCell = withActions ? '<td class="budget-act-col">' + remove + '</td>' : '';
         const cls = ((line.isNew ? 'is-new' : '') + (line.removed ? ' is-removed' : '')).trim();
-        return '<tr' + (cls ? ' class="' + cls + '"' : '') + (line.removed ? ' title="Deleted from the BUDGET tab when you save"' : '') + '>' + cells + actCell + '</tr>';
+        return '<tr' + (cls ? ' class="' + cls + '"' : '') + (line.removed ? ' title="' + escAttr('Deleted from the ' + tabName + ' tab when you save') + '"' : '') + '>' + cells + actCell + '</tr>';
       }).join('');
     }
 
@@ -4329,21 +4388,27 @@
         '</colgroup>';
     }
 
-    function budgetTableHtml(data, lines, editable, compact, inlineKey) {
+    function budgetTableHtml(data, lines, editable, compact, inlineKey, kind) {
       const withActions = !compact && editable;
       return '<div class="budget-table-wrap"><table class="budget-table' + (compact ? ' is-compact' : '') + '">' +
         (compact ? '' : budgetColgroupHtml(budgetViewColumns(data), withActions)) +
         budgetHeadHtml(budgetViewColumns(data), false, withActions) +
-        '<tbody>' + budgetRowsHtml(data, lines, editable, false, inlineKey || '', withActions) + '</tbody></table></div>';
+        '<tbody>' + budgetRowsHtml(data, lines, editable, false, inlineKey || '', withActions, kind) + '</tbody></table></div>';
+    }
+
+    function lineTabStatusNote(kind) {
+      const st = STATE[kind];
+      const name = LINE_TABS[kind].name;
+      if (st.status === 'error') {
+        return '<div class="budget-note is-error">Could not read the ' + escHtml(name) + ' tab: ' + escHtml(st.error) +
+          ' <button type="button" class="btn btn-tonal btn-sm" onclick="event.stopPropagation(); loadLineTab(\'' + kind + '\', true)">Retry</button></div>';
+      }
+      if (st.status === 'unavailable') return '<div class="budget-note">This spreadsheet has no ' + escHtml(name) + ' tab.</div>';
+      return '';
     }
 
     function budgetStatusNote() {
-      if (STATE.budget.status === 'error') {
-        return '<div class="budget-note is-error">Could not read the BUDGET tab: ' + escHtml(STATE.budget.error) +
-          ' <button type="button" class="btn btn-tonal btn-sm" onclick="event.stopPropagation(); loadBudget(true)">Retry</button></div>';
-      }
-      if (STATE.budget.status === 'unavailable') return '<div class="budget-note">This spreadsheet has no BUDGET tab.</div>';
-      return '';
+      return lineTabStatusNote('budget');
     }
 
     function budgetCountLabel(n) {
@@ -4391,8 +4456,8 @@
       return withOneLinePerType(data, []);
     }
 
-    function copiedBudgetLines(data, sourceId) {
-      return budgetLinesFor(sourceId).filter(line => line._row).map(line => {
+    function copiedLines(kind, data, sourceId) {
+      return lineTabLinesFor(kind, sourceId).filter(line => line._row).map(line => {
         const values = {};
         data.columns.forEach(col => {
           if (col.idx === data.idCol || (line.f || []).indexOf(col.idx) !== -1) return;
@@ -4414,41 +4479,46 @@
       return lines;
     }
 
-    function initModalBudget() {
+    function initModalLineTab(kind) {
       const m = STATE.modal;
-      if (STATE.activeTabId !== 'PROJECTS' || STATE.budget.status === 'unavailable') {
-        m.budget = null;
+      const st = STATE[kind];
+      if (STATE.activeTabId !== 'PROJECTS' || st.status === 'unavailable') {
+        m[kind] = null;
         return;
       }
-      const data = budgetReady() ? STATE.budget.data : null;
+      const data = lineTabReady(kind) ? st.data : null;
       const mb = { pending: !data, dirty: false, headerSig: data ? data.headerSig : '', lines: [] };
       if (data && m.mode === 'CREATE') {
-        mb.lines = m.sourceRow ? withOneLinePerType(data, copiedBudgetLines(data, m.sourceRow._id)) : defaultBudgetLines(data);
+        mb.lines = m.sourceRow ? withOneLinePerType(data, copiedLines(kind, data, m.sourceRow._id)) : defaultBudgetLines(data);
       } else if (data && m.projectRow) {
-        mb.lines = markFixedTypes(data, budgetLinesFor(m.projectRow._id).map(budgetLineFromSheet));
+        mb.lines = markFixedTypes(data, lineTabLinesFor(kind, m.projectRow._id).map(budgetLineFromSheet));
       }
-      m.budget = mb;
+      m[kind] = mb;
     }
 
-    function modalBudgetEditable() {
+    function initModalBudget() {
+      LINE_TAB_KINDS.forEach(initModalLineTab);
+    }
+
+    function modalLineEditable(kind) {
       const m = STATE.modal;
-      return Boolean(m.canEdit && m.budget && !m.budget.pending && budgetReady() && isLiveWriteUnlocked());
+      return Boolean(m.canEdit && m[kind] && !m[kind].pending && lineTabReady(kind) && isLiveWriteUnlocked());
     }
 
-    function modalBudgetBodyHtml() {
-      const mb = STATE.modal.budget;
+    function modalLineBodyHtml(kind) {
+      const mb = STATE.modal[kind];
       if (!mb) return '';
-      if (mb.pending) return budgetStatusNote();
-      const data = STATE.budget.data;
-      const editable = modalBudgetEditable();
+      if (mb.pending) return lineTabStatusNote(kind);
+      const data = STATE[kind].data;
+      const editable = modalLineEditable(kind);
       const typeCol = data.typeCol >= 0 ? data.columns[data.typeCol] : null;
       const typeName = typeCol ? typeCol.label.toLowerCase() : '';
       const table = mb.lines.length
-        ? budgetTableHtml(data, mb.lines, editable, false)
+        ? budgetTableHtml(data, mb.lines, editable, false, '', kind)
         : '<div class="budget-note">No line for this topic in the ' + escHtml(data.sheetName) + ' tab yet.</div>';
       const actions = editable
         ? '<div class="budget-actions">' +
-            '<button type="button" class="btn btn-tonal btn-sm" onclick="addModalBudgetLine()">+ Add budget line</button>' +
+            '<button type="button" class="btn btn-tonal btn-sm" onclick="addModalLine(\'' + kind + '\')">' + escHtml(LINE_TABS[kind].addLabel) + '</button>' +
             '<span class="budget-hint">' +
               (typeCol ? 'One line per ' + escHtml(typeName) + ' is kept, with its ' + escHtml(typeName) + ' fixed. Added lines take the ' + escHtml(typeName) + ' you choose. ' : '') +
               (STATE.modal.mode === 'CREATE'
@@ -4460,59 +4530,78 @@
       return table + actions;
     }
 
-    function modalBudgetCountText() {
-      const mb = STATE.modal.budget;
+    function modalLineCountText(kind) {
+      const mb = STATE.modal[kind];
       if (!mb) return '';
       return mb.pending ? '' : String(mb.lines.length);
     }
 
-    function modalBudgetSidebarHtml(activeCatId) {
-      if (!STATE.modal.budget) return '';
-      return '<button type="button" class="pm-cat-btn pm-cat-budget' + (activeCatId === BUDGET_SEC_ID ? ' is-active' : '') + '" data-cat-id="' + BUDGET_SEC_ID + '" onclick="selectModalCategory(\'' + BUDGET_SEC_ID + '\')">' +
-          '<span>BUDGET tab</span><span class="pm-cat-count" id="pmBudgetCatCount">' + modalBudgetCountText() + '</span>' +
+    function modalLineSidebarHtml(kind, activeCatId) {
+      if (!STATE.modal[kind]) return '';
+      const spec = LINE_TABS[kind];
+      const data = STATE[kind].data;
+      const title = (data && data.sheetName) || spec.name;
+      return '<button type="button" class="pm-cat-btn pm-cat-budget pm-cat-' + kind + (activeCatId === spec.secId ? ' is-active' : '') + '" data-cat-id="' + spec.secId + '" onclick="selectModalCategory(\'' + spec.secId + '\')">' +
+          '<span>' + escHtml(title) + ' tab</span><span class="pm-cat-count" id="pm' + spec.ids + 'CatCount">' + modalLineCountText(kind) + '</span>' +
         '</button>';
     }
 
-    function modalBudgetSectionHtml() {
-      const mb = STATE.modal.budget;
+    function modalBudgetSidebarHtml(activeCatId) {
+      return LINE_TAB_KINDS.map(kind => modalLineSidebarHtml(kind, activeCatId)).join('');
+    }
+
+    function modalLineSectionHtml(kind) {
+      const mb = STATE.modal[kind];
       if (!mb) return '';
-      const data = STATE.budget.data;
+      const spec = LINE_TABS[kind];
+      const data = STATE[kind].data;
       const labels = data && data.columns ? data.columns.map(c => c.label + ' ' + (c.catL2 || '')).join(' ') : '';
-      const title = (data && data.sheetName) || 'BUDGET';
+      const title = (data && data.sheetName) || spec.name;
       return (
-        '<section class="cat-section budget-section" data-sec-cat="' + BUDGET_SEC_ID + '" data-budget-sec="1" data-field-search="' + escAttr(('budget ' + title + ' ' + labels).toLowerCase()) + '">' +
+        '<section class="cat-section budget-section" data-sec-cat="' + spec.secId + '" data-lt-sec="' + kind + '" data-field-search="' + escAttr((spec.name + ' ' + title + ' ' + labels).toLowerCase()) + '">' +
           '<div class="cat-section-header"><div class="cat-section-title">' + escHtml(title) + ' tab</div>' +
-            '<span class="chip chip-neutral" id="pmBudgetChip"' + (mb.pending ? ' hidden' : '') + '>' + (mb.pending ? '' : budgetCountLabel(mb.lines.length)) + '</span></div>' +
-          '<div class="budget-sec-body" id="pmBudgetBody">' + modalBudgetBodyHtml() + '</div>' +
+            '<span class="chip chip-neutral" id="pm' + spec.ids + 'Chip"' + (mb.pending ? ' hidden' : '') + '>' + (mb.pending ? '' : budgetCountLabel(mb.lines.length)) + '</span></div>' +
+          '<div class="budget-sec-body" id="pm' + spec.ids + 'Body">' + modalLineBodyHtml(kind) + '</div>' +
         '</section>'
       );
     }
 
-    function renderModalBudget() {
-      const mb = STATE.modal.budget;
-      const sec = document.querySelector('#pmContent [data-budget-sec]');
-      const btn = document.querySelector('#pmCatList .pm-cat-budget');
+    function modalBudgetSectionHtml() {
+      return LINE_TAB_KINDS.map(modalLineSectionHtml).join('');
+    }
+
+    // Sections keep the order of LINE_TAB_KINDS, after the master tab categories.
+    function renderModalLineTab(kind) {
+      const mb = STATE.modal[kind];
+      const spec = LINE_TABS[kind];
+      const sec = document.querySelector('#pmContent [data-lt-sec="' + kind + '"]');
+      const btn = document.querySelector('#pmCatList .pm-cat-' + kind);
       if (!mb) {
         if (sec) sec.remove();
         if (btn) btn.remove();
         return;
       }
       if (!sec) {
-        document.getElementById('pmContent').insertAdjacentHTML('beforeend', modalBudgetSectionHtml());
-        document.getElementById('pmCatList').insertAdjacentHTML('beforeend', modalBudgetSidebarHtml(STATE.modal.selectedCatId));
+        const later = LINE_TAB_KINDS.slice(LINE_TAB_KINDS.indexOf(kind) + 1);
+        const nextSec = later.map(k => document.querySelector('#pmContent [data-lt-sec="' + k + '"]')).find(Boolean);
+        const nextBtn = later.map(k => document.querySelector('#pmCatList .pm-cat-' + k)).find(Boolean);
+        if (nextSec) nextSec.insertAdjacentHTML('beforebegin', modalLineSectionHtml(kind));
+        else document.getElementById('pmContent').insertAdjacentHTML('beforeend', modalLineSectionHtml(kind));
+        if (nextBtn) nextBtn.insertAdjacentHTML('beforebegin', modalLineSidebarHtml(kind, STATE.modal.selectedCatId));
+        else document.getElementById('pmCatList').insertAdjacentHTML('beforeend', modalLineSidebarHtml(kind, STATE.modal.selectedCatId));
         applyModalFilterView();
         return;
       }
-      document.getElementById('pmBudgetBody').innerHTML = modalBudgetBodyHtml();
-      const chip = document.getElementById('pmBudgetChip');
+      document.getElementById('pm' + spec.ids + 'Body').innerHTML = modalLineBodyHtml(kind);
+      const chip = document.getElementById('pm' + spec.ids + 'Chip');
       chip.hidden = Boolean(mb.pending);
       chip.textContent = mb.pending ? '' : budgetCountLabel(mb.lines.length);
-      const count = document.getElementById('pmBudgetCatCount');
-      if (count) count.textContent = modalBudgetCountText();
+      const count = document.getElementById('pm' + spec.ids + 'CatCount');
+      if (count) count.textContent = modalLineCountText(kind);
     }
 
-    function markModalBudgetDirty() {
-      const mb = STATE.modal.budget;
+    function markModalLineDirty(kind) {
+      const mb = STATE.modal[kind];
       if (!mb) return;
       mb.dirty = mb.lines.some(line => line.isNew || line.removed || Object.keys(line.values).length > 0) || Boolean(mb.touched);
       recomputeModalDirty();
@@ -4520,17 +4609,19 @@
 
     function recomputeModalDirty() {
       const m = STATE.modal;
-      const budgetDirty = Boolean(m.budget && m.budget.dirty);
+      const linesDirty = LINE_TAB_KINDS.some(kind => Boolean(m[kind] && m[kind].dirty));
       const fieldsDirty = Boolean(m.dirtyKeys && m.dirtyKeys.size > 0);
       m.isDirty = m.mode === 'CREATE'
-        ? (Boolean(m.sourceRow) || fieldsDirty || budgetDirty)
-        : (fieldsDirty || budgetDirty);
+        ? (Boolean(m.sourceRow) || fieldsDirty || linesDirty)
+        : (fieldsDirty || linesDirty);
     }
 
-    function onModalBudgetInput(ev) {
+    function onModalLineInput(ev) {
       const el = ev.target;
       if (!el || !el.hasAttribute || !el.hasAttribute('data-bl')) return;
-      const mb = STATE.modal.budget;
+      const sec = el.closest('[data-lt-sec]');
+      const kind = sec ? sec.getAttribute('data-lt-sec') : '';
+      const mb = kind ? STATE.modal[kind] : null;
       if (!mb) return;
       const line = mb.lines[Number(el.getAttribute('data-bl'))];
       if (!line) return;
@@ -4540,16 +4631,16 @@
       if (!line.isNew && String(val) === String(orig)) delete line.values[c];
       else line.values[c] = val;
       if (STATE.modal.mode === 'CREATE') mb.touched = true;
-      markModalBudgetDirty();
+      markModalLineDirty(kind);
     }
 
-    function addModalBudgetLine() {
-      const mb = STATE.modal.budget;
-      if (!mb || !modalBudgetEditable()) return;
+    function addModalLine(kind) {
+      const mb = STATE.modal[kind];
+      if (!mb || !modalLineEditable(kind)) return;
       mb.lines.push({ row: 0, isNew: true, v: [], f: [], values: {} });
-      markModalBudgetDirty();
-      renderModalBudget();
-      const rows = document.querySelectorAll('#pmBudgetBody tbody tr');
+      markModalLineDirty(kind);
+      renderModalLineTab(kind);
+      const rows = document.querySelectorAll('#pm' + LINE_TABS[kind].ids + 'Body tbody tr');
       const last = rows[rows.length - 1];
       const input = last && last.querySelector('[data-bl]');
       if (input) {
@@ -4559,23 +4650,23 @@
     }
 
     // A new line goes at once; a saved added line is marked, and deleted from
-    // the BUDGET tab on Save (a second click keeps it).
-    function removeModalBudgetLine(li) {
-      const mb = STATE.modal.budget;
-      const data = STATE.budget.data;
+    // the tab on Save (a second click keeps it).
+    function removeModalLine(kind, li) {
+      const mb = STATE.modal[kind];
+      const data = STATE[kind].data;
       const line = mb && mb.lines[li];
-      if (!line || !data || !modalBudgetEditable() || !budgetLineDeletable(data, line, li, mb.lines)) return;
+      if (!line || !data || !modalLineEditable(kind) || !budgetLineDeletable(data, line, li, mb.lines)) return;
       if (line.isNew) mb.lines.splice(li, 1);
       else line.removed = !line.removed;
       if (STATE.modal.mode === 'CREATE') mb.touched = true;
-      markModalBudgetDirty();
-      renderModalBudget();
+      markModalLineDirty(kind);
+      renderModalLineTab(kind);
     }
 
     // What the form sends: every line on creation, else the edited cells (with
     // the values they had when the form opened) and the new lines.
-    function collectModalBudgetLines() {
-      const mb = STATE.modal.budget;
+    function collectModalLines(kind) {
+      const mb = STATE.modal[kind];
       if (!mb || mb.pending) return null;
       if (STATE.modal.mode === 'CREATE') return mb.lines.map(line => ({ values: Object.assign({}, line.values) }));
       const out = [];
@@ -4598,7 +4689,7 @@
       return out;
     }
 
-    // An added line needs a type. Returns the first line without one.
+    // An added BUDGET line needs a type. Returns the first line without one.
     function firstBudgetLineWithoutType() {
       const mb = STATE.modal.budget;
       const data = STATE.budget.data;
@@ -4606,9 +4697,9 @@
       return mb.lines.findIndex(line => line.isNew && !line.locked && !budgetTypeOf(data, line));
     }
 
-    function applyOptimisticBudget(projectId, lines) {
-      const data = STATE.budget.data;
-      const before = budgetLinesFor(projectId).slice();
+    function applyOptimisticLines(kind, projectId, lines) {
+      const data = STATE[kind].data;
+      const before = lineTabLinesFor(kind, projectId).slice();
       const next = before.map(line => Object.assign({}, line, { v: line.v.slice() }));
       lines.forEach(change => {
         if (change.remove) {
@@ -4626,25 +4717,33 @@
         Object.keys(change.values).forEach(k => { v[k] = change.values[k]; });
         next.push({ _row: 0, id: projectId, v: v, f: [] });
       });
-      setBudgetLinesFor(projectId, next, null);
+      setLineTabLinesFor(kind, projectId, next, null);
       return before;
     }
 
-    async function persistBudgetWrite(projectId, lines, headerSig, before) {
+    function applyOptimisticBudget(projectId, lines) {
+      return applyOptimisticLines('budget', projectId, lines);
+    }
+
+    async function persistLineWrite(kind, projectId, lines, headerSig, before) {
       try {
-        const res = await callServer('apiSaveBudgetLines', { projectId: projectId, headerSig: headerSig, lines: lines });
-        setBudgetLinesFor(projectId, res.lines || [], res.headerSig);
+        const res = await callServer(LINE_TABS[kind].saveApi, { projectId: projectId, headerSig: headerSig, lines: lines });
+        setLineTabLinesFor(kind, projectId, res.lines || [], res.headerSig);
         // A deleted row moves the lines below it up: read the tab again for the new row numbers.
-        if (res.removedRows) { STATE.budget.fresh = false; loadBudget(true); }
+        if (res.removedRows) { STATE[kind].fresh = false; loadLineTab(kind, true); }
       } catch (err) {
-        setBudgetLinesFor(projectId, before, null);
+        setLineTabLinesFor(kind, projectId, before, null);
         const msg = err.message || String(err);
         if (msg.indexOf('columns were modified') !== -1 || msg.indexOf('Conflict') !== -1) {
-          STATE.budget.fresh = false;
-          loadBudget(true);
+          STATE[kind].fresh = false;
+          loadLineTab(kind, true);
         }
         throw err;
       }
+    }
+
+    function persistBudgetWrite(projectId, lines, headerSig, before) {
+      return persistLineWrite('budget', projectId, lines, headerSig, before);
     }
 
     // ---- Edit table mode: the fold-out cells are edited in place, look unchanged,

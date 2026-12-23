@@ -1044,6 +1044,15 @@ export const AIRBUS_STRUCTURE_CSV = path.join(path.dirname(fileURLToPath(import.
  */
 export const AIRBUS_BUDGET_CSV = path.join(path.dirname(fileURLToPath(import.meta.url)), 'fixtures', 'airbus-budget-tab.csv');
 export const AIRBUS_BUDGET_SHEET_ID = 2001;
+export const AIRBUS_FOOTPRINT_CSV = path.join(path.dirname(fileURLToPath(import.meta.url)), 'fixtures', 'airbus-footprint-tab.csv');
+export const AIRBUS_FOOTPRINT_SHEET_ID = 2003;
+// Fictional choices of the FOOTPRINT dropdowns.
+export const FOOTPRINT_LISTS = {
+  Region: ['Europe', 'Americas', 'Asia'],
+  Country: ['France', 'Germany', 'Spain', 'Canada', 'Singapore'],
+  Entity: ['Entity Alpha', 'Entity Beta', 'Entity Gamma', 'Entity Delta'],
+  Site: ['Site North', 'Site South', 'Site East', 'Site West']
+};
 export const AIRBUS_FAQ_CSV = path.join(path.dirname(fileURLToPath(import.meta.url)), 'fixtures', 'airbus-faq-tab.csv');
 export const AIRBUS_FAQ_SHEET_ID = 2002;
 
@@ -1223,7 +1232,32 @@ function buildAirbusFaqSheet(workbook) {
   return sheet;
 }
 
-export function buildAirbusWorkbook({ withSystemSheets = true, topics, withBudgetTab = true, withFaqTab = true } = {}) {
+export function readAirbusFootprintTab() {
+  const rows = parseCsv(fs.readFileSync(AIRBUS_FOOTPRINT_CSV, 'utf8'));
+  return { top: rows[0], title: rows[1], groups: rows[2], headers: rows[3], lines: rows.slice(4).filter(row => row.some(value => value !== '')) };
+}
+
+// The "Footprint" tab: "FOOTPRINT" on row 2, titles on row 4, one row per site
+// of a topic. Region, Country, Entity and Site are dropdowns; dates are dates.
+function buildAirbusFootprintSheet(workbook) {
+  const tab = readAirbusFootprintTab();
+  const sheet = {
+    workbook, name: 'Footprint', sheetId: AIRBUS_FOOTPRINT_SHEET_ID, hidden: false, maxRows: 1000, cells: [],
+    merges: blockMerges(tab.title, 1, null)
+  };
+  [tab.top, tab.title, tab.groups, tab.headers].forEach((line, i) => putPlainRow(sheet, i + 1, line.slice()));
+  const rules = tab.headers.map(label => (FOOTPRINT_LISTS[label] ? validationList(FOOTPRINT_LISTS[label]) : null));
+  tab.lines.forEach((values, index) => {
+    sheet.cells[4 + index] = values.map((text, c) => {
+      const isDate = tab.headers[c] === 'Deployment date' && /^\d{4}-\d{2}-\d{2}$/.test(text);
+      const v = isDate ? new Date(Number(text.slice(0, 4)), Number(text.slice(5, 7)) - 1, Number(text.slice(8, 10))) : text;
+      return { v, f: '', dv: rules[c], nf: isDate ? 'yyyy-mm-dd' : undefined };
+    });
+  });
+  return sheet;
+}
+
+export function buildAirbusWorkbook({ withSystemSheets = true, topics, withBudgetTab = true, withFaqTab = true, withFootprintTab = true } = {}) {
   const structure = readAirbusStructure();
   const width = structure.headers.length;
   const workbook = {
@@ -1277,6 +1311,7 @@ export function buildAirbusWorkbook({ withSystemSheets = true, topics, withBudge
   }
   workbook.sheets.push(main);
   if (withBudgetTab) workbook.sheets.push(buildAirbusBudgetSheet(workbook));
+  if (withFootprintTab) workbook.sheets.push(buildAirbusFootprintSheet(workbook));
   if (withFaqTab) workbook.sheets.push(buildAirbusFaqSheet(workbook));
 
   if (withSystemSheets) {

@@ -26,6 +26,8 @@ const RPC_FUNCTIONS = [
   'apiSearchPeople',
   'apiGetBudgetLines',
   'apiSaveBudgetLines',
+  'apiGetFootprintLines',
+  'apiSaveFootprintLines',
   'apiGetFaq',
   'apiFaqAction'
 ];
