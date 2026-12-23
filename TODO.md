@@ -10,3 +10,15 @@ Statuts : **Terminé** ou **Non fait**.
 | Mettre à jour la structure de test de l'onglet BUDGET avec l'export réel des en-têtes (position de la colonne Type) | Non fait |
 | Ne plus copier les bordures de la dernière ligne quand on crée un topic | Non fait |
 | Écrire le cache en moins d'appels (aujourd'hui un appel par morceau) | Non fait |
+| Tester avec la vraie latence de Google Sheets (voir détail ci-dessous) | Non fait |
+
+## Détail : tester avec la vraie latence
+
+La copie de test locale ne reproduit pas la latence des appels au vrai Google Sheet, beaucoup plus longue en réel.
+
+- Sur le PC et le compte Google **personnels** (jamais le compte Airbus), avec l'assistant IA ouvert et son extension Chrome installée.
+- Créer un Google Sheet de test avec exactement la même structure (mêmes onglets, mêmes en-têtes), rempli de données **fictives**.
+- Activer l'API Apps Script et utiliser `clasp` pour envoyer `Code.gs`, `Index.html` et `Styles.html` sans copier-coller.
+- L'assistant pilote Chrome, ouvre l'appli et mesure les temps réels.
+- Ce qui compte surtout : le nombre d'appels au serveur et leur enchaînement (chaque appel a un coût fixe, même avec 500 lignes), plus que le volume de données.
+- Optimiser à partir de ces mesures, en comparant avant / après. Le compte Airbus peut avoir une latence différente.
