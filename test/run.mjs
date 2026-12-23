@@ -1735,6 +1735,10 @@ check('Footprint: a line typed in the sheet shows on the next forced read; added
   assert.equal(row, 10);
   assert.deepEqual(choiceList(sheetCell(book.master, 'Footprint', row, 2).dv.getCriteriaValues()[0]), FOOTPRINT_LISTS.Region, 'Region list, not Forum');
   assert.deepEqual(choiceList(sheetCell(book.master, 'Footprint', row, 3).dv.getCriteriaValues()[0]), FOOTPRINT_LISTS.Country);
+  assert.equal(sheetCell(book.master, 'Footprint', row, 2).dv, sheetCell(book.master, 'Footprint', 5, 2).dv, 'the rule of row 5 itself, copied');
+  // A rule rebuilt by script loses the dropdown's look (arrow or chip): only copies.
+  const code = fs.readFileSync(path.join(appDir, 'Code.gs'), 'utf8').replace(/\/\/.*$/gm, '');
+  assert.equal(/\.setDataValidations?\(/.test(code), false, 'no dropdown rebuilt by script');
   const html = fs.readFileSync(path.join(appDir, 'Index.html'), 'utf8');
   const refresh = html.slice(html.indexOf('async function refreshCurrentTab('), html.indexOf('async function refreshSnapshotTab('));
   assert.match(refresh, /LINE_TAB_KINDS\.forEach\(kind => \{[\s\S]*loadLineTab\(kind, true\)/, 'Refresh reads BUDGET and Footprint again');

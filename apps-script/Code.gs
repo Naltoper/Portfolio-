@@ -3642,13 +3642,28 @@ function makeLineTabModule_(TAB) {
         // of the first lines (readValidations_), else the last line's. Never the
         // last line's alone: a row typed by hand below the table can carry
         // another tab's lists (a tab made by copying BUDGET, for instance).
+        // Copied cell to cell (PASTE_DATA_VALIDATION), never rebuilt with
+        // setDataValidations: a rule set by script loses the dropdown's display
+        // style (arrow or chip), which Apps Script cannot read or set.
         const firstRules = sheet.getRange(APP_CONFIG.ROWS.DATA_START, 1, Math.min(CONF.SCAN_ROWS || 8, refRow - APP_CONFIG.ROWS.DATA_START + 1), lastCol).getDataValidations();
-        const lastRules = ref.getDataValidations()[0];
-        const rules = lastRules.map((rule, c) => {
-          for (let r = 0; r < firstRules.length; r++) if (firstRules[r][c]) return firstRules[r][c];
-          return rule || null;
-        });
-        dest.setDataValidations(block.map(() => rules));
+        const sourceRow = [];
+        for (let c = 0; c < lastCol; c++) {
+          sourceRow[c] = refRow;
+          for (let r = 0; r < firstRules.length; r++) {
+            if (firstRules[r][c]) { sourceRow[c] = APP_CONFIG.ROWS.DATA_START + r; break; }
+          }
+        }
+        // One copy per run of columns that share their source row (usually one or two).
+        let from = 0;
+        while (from < lastCol) {
+          let to = from;
+          while (to + 1 < lastCol && sourceRow[to + 1] === sourceRow[from]) to++;
+          sheet.getRange(sourceRow[from], from + 1, 1, to - from + 1).copyTo(
+            sheet.getRange(startRow, from + 1, block.length, to - from + 1),
+            SpreadsheetApp.CopyPasteType.PASTE_DATA_VALIDATION, false
+          );
+          from = to + 1;
+        }
         const numberFormats = ref.getNumberFormats()[0];
         dest.setNumberFormats(block.map(() => numberFormats));
         let c = 0;

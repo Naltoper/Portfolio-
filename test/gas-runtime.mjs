@@ -268,12 +268,6 @@ export function createRuntime(files, options = {}) {
         }
         return range;
       },
-      setDataValidations(rules) {
-        for (let r = 0; r < numRows; r++) {
-          for (let c = 0; c < numCols; c++) ensureCell(sheet, row + r, col + c).dv = (rules[r] && rules[r][c]) || null;
-        }
-        return range;
-      },
       getDataValidations() {
         const out = [];
         for (let r = 0; r < numRows; r++) {
