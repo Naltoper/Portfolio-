@@ -1712,4 +1712,32 @@ check('FOOTPRINT lines are edited, added and deleted like BUDGET lines; a new to
   assert.match(denied.error, /outside your current scope/);
 });
 
+check('Footprint: a line typed in the sheet shows on the next forced read; added lines take the dropdowns the app offers', () => {
+  const book = loadApp(buildAirbusWorkbook());
+  const boot = must(book.app.apiBootstrap(), 'boot');
+  must(book.app.apiGetFootprintLines({ force: true }), 'first read');
+  // A line typed by hand under the table, in a row that still carries the
+  // BUDGET tab's Forum list (a tab made by copying BUDGET).
+  const tab = book.master.sheets.find(item => item.name === 'Footprint');
+  const forumRule = validationList(['Forum Alpha', 'Forum Beta']);
+  tab.cells[8] = ['ES-0003', 'Europe', 'Spain', 'Entity Alpha', 'Site South', ''].map((v, c) => ({ v, f: '', dv: c === 1 ? forumRule : null }));
+  const cached = must(book.app.apiGetFootprintLines({}), 'cached read');
+  assert.equal(cached.lines.some(line => line.id === 'ES-0003'), false, 'the cache still has the old tab');
+  const fresh = must(book.app.apiGetFootprintLines({ force: true }), 'refresh');
+  assert.equal(fresh.lines.filter(line => line.id === 'ES-0003').length, 1, 'Refresh reads the sheet');
+  const role = r => boot.initialTab.schema.find(c => c.role === r);
+  const created = must(book.app.apiSaveProject({
+    mode: 'CREATE', expectedHeaderSig: boot.initialTab.headerSig,
+    valuesByKey: { [role('TOPIC_TYPE').key]: 'Operational', [role('NAME').key]: 'Dropdown check', [role('OWNER_3D').key]: 'ESA' },
+    footprintLines: [{ values: { 1: 'Asia', 2: 'Singapore' } }]
+  }), 'create');
+  const row = created.footprint.lines[0]._row;
+  assert.equal(row, 10);
+  assert.deepEqual(choiceList(sheetCell(book.master, 'Footprint', row, 2).dv.getCriteriaValues()[0]), FOOTPRINT_LISTS.Region, 'Region list, not Forum');
+  assert.deepEqual(choiceList(sheetCell(book.master, 'Footprint', row, 3).dv.getCriteriaValues()[0]), FOOTPRINT_LISTS.Country);
+  const html = fs.readFileSync(path.join(appDir, 'Index.html'), 'utf8');
+  const refresh = html.slice(html.indexOf('async function refreshCurrentTab('), html.indexOf('async function refreshSnapshotTab('));
+  assert.match(refresh, /LINE_TAB_KINDS\.forEach\(kind => \{[\s\S]*loadLineTab\(kind, true\)/, 'Refresh reads BUDGET and Footprint again');
+});
+
 console.log(process.exitCode ? 'Stopped on the first failed check.' : passed + ' checks passed.');

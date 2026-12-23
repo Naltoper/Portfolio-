@@ -1214,7 +1214,12 @@
       // screen, show the orange bar, and finish the sheet read behind it.
       const payload = STATE.tabCache['PROJECTS'];
       const stillPaging = Boolean(payload && payload.rowsComplete === false);
-      STATE.budget.fresh = false;
+      // The BUDGET and Footprint tabs are read again at once, beside the topics:
+      // a line added by hand in the sheet shows in the topic view.
+      LINE_TAB_KINDS.forEach(kind => {
+        STATE[kind].fresh = false;
+        if (STATE[kind].status !== 'unavailable') loadLineTab(kind, true);
+      });
       STATE.rowsLoading = stillPaging;
       STATE.isLiveSynced = false;
       STATE.isSyncingLive = true;
